@@ -2,67 +2,14 @@
 
 Durchsucht online Quellen (vorrangig fussball.de) nach Spielen auf einem oder mehreren bestimmten Sportplätzen und stellt die Platzbelegung übersichtlich dar.
 
-## Datenquellen
+## Datenquellen und Architektur
 
-Die Anwendung nutzt die **club matchplan API** (`ajax.club.matchplan`) von fussball.de.
-Das gesamte HTML-Parsing dieser API erfolgt in PHP – PHP ist die **Single Source of Truth**
-für alle Normalisierungs- und Parsing-Logik.
-
-### PHP als einzige Parsing-Schicht
-
-Das HTML-Parsing von fussball.de findet ausschließlich in PHP statt:
-
-- **`parse_matchplan.php`** – CLI-Skript; ruft fussball.de ab und parst die Antwort
-- **`backend.php`** – enthält alle Parsing-Funktionen (`parseClubMatchplanHtml`, `parseGermanDate`, …)
-
-Python enthält keine eigene HTML-Parsing-Logik mehr. `platzbelegung scrape` ruft
-`parse_matchplan.php` via Subprocess auf und speichert das resultierende JSON als Snapshot.
-
-### Club-first Architektur
-
-Der empfohlene Workflow ist:
-1. **Club Matchplan scrapen** → `parse_matchplan.php` ruft `ajax.club.matchplan` ab und parst HTML
-2. **Nach Sportstätten filtern** → Python filtert das JSON-Ergebnis nach konfigurierten Plätzen
-
-## Architektur
-
-```
-config.yaml               ← zentrale Konfiguration (Verein, Plätze, …)
-│
-├── parse_matchplan.php   ← CLI: fussball.de abrufen + HTML parsen (Single Source of Truth)
-│
-├── backend.php           ← PHP-Web-Server + API-Routen + Parsing-Funktionen
-│
-├── Python-Paket (src/platzbelegung/)
-│   ├── scraper.py        ← ruft parse_matchplan.php via Subprocess auf; kein eigenes HTML-Parsing
-│   ├── storage.py        ← speichert Snapshots als JSON mit Zeitstempel
-│   ├── parser.py         ← wandelt Rohdaten in Belegungsslots um
-│   ├── render_html.py    ← erzeugt offline-fähige HTML-Datei
-│   ├── display.py        ← Terminal-Ausgabe (rich)
-│   └── templates/
-│       └── occupancy.html.j2   ← gemeinsame Jinja2-Vorlage
-│
-└── Web-Server (PHP)
-    └── liest data/latest.json  ← von Python (via PHP-Parser) erzeugt
-        ├── GET /api/snapshot        ← vollständiger Snapshot
-        ├── GET /api/games           ← Spiele gefiltert nach Sportstätte
-        ├── GET /api/club-matchplan  ← Live-Scraping via PHP-Parser
-        ├── GET /api/search          ← Sportstätten-/Vereinssuche auf fussball.de
-        └── GET /api/demo            ← Demo-Daten ohne Snapshot
-```
-
-**Datenfluss:**
-1. `platzbelegung scrape` → ruft `parse_matchplan.php` auf → PHP parsed fussball.de-HTML → filtert nach Sportstätten → speichert `data/latest.json`
-2. `platzbelegung html` → liest `data/latest.json` → generiert `data/latest.html`
-3. PHP-Server → liest `data/latest.json` → liefert dynamische Web-UI
-
-**Scraping-Strategie:**
-- **Einziger Parser:** `parse_matchplan.php` (PHP) – keine doppelte Parsing-Logik mehr
+Der Webkalender lädt Spielpläne direkt von fussball.de. Die CLI erzeugt separat Snapshots und eine offline lesbare HTML-Seite mit Spielen und Trainingszeiten. Beide nutzen den [PHP-Spielplanparser](src/platzbelegung/parse_matchplan.php). Der [Architekturüberblick](ARCHITECTURE.md) beschreibt die Datenwege, Zeitgrenzen und Trainingsmeldungen.
 
 ## Voraussetzungen
 
 - Python 3.10 oder neuer
-- PHP 8.1 oder neuer (für Scraping via `parse_matchplan.php` **und** für den Web-Server)
+- PHP 8.1 oder neuer mit DOM, mbstring und aktiviertem `allow_url_fopen` für HTTPS-Abrufe
 
 ## Python-Installation
 
@@ -82,7 +29,7 @@ club:
   id: "00ES8GNAVO00000PVV0AG08LVUPGND5I"   # Vereins-ID aus fussball.de-URL
   name: "SKV Hochberg"
 
-season: "2526"   # Saison-Code (2025/26 → "2526")
+season: "2627"   # Metadaten im Snapshot. date_range steuert den Abruf.
 
 venues:           # Zu überwachende Sportstätten
   - id: "BEISPIEL_ID"
@@ -103,14 +50,11 @@ output:
   html_file: "data/latest.html"
 ```
 
-Die Sportstätten-ID findet sich in der fussball.de-URL:
-```
-https://www.fussball.de/sportstaette/-/id/<ID>
-```
+Die Platz-ID steht in `venueId` im Spielplan. `platzbelegung scrape --debug-raw-matchplan` zeigt alle Namen und IDs vor der Filterung. Exakte Namen, `aliases` und reguläre Ausdrücke in `name_patterns` sind ebenfalls möglich. Eine leere Liste `venues: []` übernimmt alle Spielstätten.
 
-Alternativ kann die Web-UI verwendet werden (Suche unter `/`) oder die Suche in der API (`/api/search?q=Name`), um IDs zu ermitteln.
+Bei `date_range.mode: manual` sind `start` und `end` im Format `YYYY-MM-DD` erforderlich. Im Automatikmodus reicht der Zeitraum vom Monatsanfang bis zum Ende des Monats, in dem das Datum in drei Wochen liegt. CLI und Browser laden alle Folgeseiten mit jeweils bis zu 200 Einträgen. Der optionale Parameter `max` begrenzt die Gesamtzahl der Spiele.
 
-## Lokaler Workflow (Python-only)
+## Lokaler Workflow
 
 ```bash
 # 1. Daten scrapen und Snapshot speichern
@@ -130,11 +74,11 @@ platzbelegung html --output /tmp/belegung.html
 
 ## Web-Server (PHP)
 
-Der PHP-Server liest `data/latest.json`, das von `platzbelegung scrape` erzeugt wurde.
+Für die Vereinssuche und den Live-Kalender genügt der PHP-Server. Die Snapshot-Endpunkte lesen zusätzlich `data/latest.json`. Ist der dort hinterlegte Hauptverein ausgewählt, zeigt der Kalender dessen wöchentliche Trainingszeiten mit Quellen und Abrufdatum. Die SKV-Mannschaftsseiten geben keinen konkreten Platz an.
 
 ```bash
-php -S 0.0.0.0:3210 backend.php
-# → http://localhost:3210
+php -S 127.0.0.1:3210 backend.php
+# → http://127.0.0.1:3210
 ```
 
 ### API-Endpunkte
@@ -146,12 +90,19 @@ php -S 0.0.0.0:3210 backend.php
 | `GET /api/snapshot` | Vollständiger aktuellster Snapshot (JSON) |
 | `GET /api/games?venueId=ID` | Spiele einer oder mehrerer Sportstätten |
 | `GET /api/search?q=Name` | Sportstätten auf fussball.de suchen |
-| `GET /api/admin/club-parse-stats?password=...` | Anonyme Nutzungsstatistik pro Verein (sortiert nach Parse-Anzahl) |
-| `GET /api/admin/config?password=...` | Vollständige bestehende `config.yaml` (passwortgeschützt) |
-| `GET /api/admin/dashboard?password=...` | Kombinierte Admin-Daten (Statistik, Konfiguration) |
+| `GET /api/admin/club-parse-stats` | Anonyme Nutzungsstatistik pro Verein (sortiert nach Parse-Anzahl) |
+| `GET /api/admin/config` | Vollständige bestehende `config.yaml` (passwortgeschützt) |
+| `GET /api/admin/dashboard` | Kombinierte Admin-Daten (Statistik, Konfiguration) |
+| `GET /api/search/clubs?q=Name` | Verein suchen |
+| `GET /api/club-matchplan?id=ID&dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD` | Live-Spielplan |
+| `POST /api/shared-config` | Vereinsauswahl unter neuer ID speichern. Bei belegter ID antwortet der Server mit HTTP 409. |
+| `GET /api/shared-config?id=ID` | Vereinsauswahl laden |
+| `POST /api/requests/submit` | Training zur manuellen Prüfung melden |
 | `GET /api/demo` | Demo-Daten (kein Snapshot erforderlich) |
 
-Für die Statistik muss serverseitig ein Passwort gesetzt sein (nicht im Git):
+Für alle `/api/admin/`-Routen sowie `PUT /api/config/club` und `PUT /api/config/venues` ist der Header `X-Admin-Password` erforderlich. Die Admin-Seite kodiert den Wert mit `encodeURIComponent`. Passwortparameter in der URL werden ignoriert. Für die YAML-Routen muss Python mit PyYAML verfügbar sein.
+
+Das Passwort wird außerhalb von Git gesetzt.
 
 - entweder über Umgebungsvariable `PLATZBELEGUNG_STATS_PASSWORD`
 - oder über eine lokale Datei `.stats_password` im Repo-Root (eine Zeile mit dem Passwort)
@@ -183,15 +134,15 @@ Für klassisches Webhosting ohne dauerhaft laufende Python- oder Node-Prozesse k
 2. **Dateien auf den Server hochladen**
    - per **FTP/SFTP** in das Zielverzeichnis der Domain oder Subdomain hochladen, z.B. `platzbelegung.sghochx.de`
    - mindestens diese Dateien/Ordner werden benötigt:
-     - `backend.php`
+     - `backend.php` und `src/platzbelegung/parse_matchplan.php`
      - `public/`
-     - `data/latest.json`
+     - `data/latest.json` für die Snapshot-Endpunkte
      - optional `data/latest.html`
      - `config.yaml` (nur nötig, wenn die Web-UI Konfigurationen lesen/ändern soll)
 
-3. **Document Root auf `public/` zeigen lassen**
-   - idealerweise zeigt die Domain/Subdomain direkt auf den Ordner `public/`
-   - falls der Hoster keinen separaten Document Root pro Subdomain erlaubt, müssen `public/index.html`, `public/app.js` und `public/style.css` im Webroot liegen und Requests an `backend.php` weitergeleitet werden
+3. **Anfragen an `backend.php` leiten**
+   - Auf Apache mit aktivem `mod_rewrite` die mitgelieferte `.htaccess` im Projektverzeichnis verwenden. Nur Dateien unter `public/` dürfen direkt ausgeliefert werden.
+   - Vor Freigabe prüfen, dass Konfigurationsdateien, Passwörter und Dateien unter `data/` nicht direkt abrufbar sind.
 
 4. **PHP aktivieren**
    - erforderlich ist PHP **8.1 oder neuer**
@@ -247,6 +198,7 @@ Beispiel für eine Subdomain wie `platzbelegung.sghochx.de`:
 ```text
 /home/<user>/platzbelegung/
 ├── backend.php
+├── src/platzbelegung/parse_matchplan.php
 ├── config.yaml
 ├── data/
 │   └── latest.json
@@ -258,7 +210,7 @@ Beispiel für eine Subdomain wie `platzbelegung.sghochx.de`:
 
 #### Wichtiger Hinweis zu Shared Hosting
 
-Die Weboberfläche selbst läuft mit statischen Dateien + PHP sehr gut auf klassischem Hosting. Der **Scraping-Teil** ist getrennt gedacht und kann bei Bedarf extern laufen. Genau deshalb ist `data/latest.json` das zentrale Austauschformat zwischen Scraper und Webserver.
+Der Live-Kalender benötigt ausgehende HTTPS-Verbindungen zu fussball.de. Snapshots lassen sich unabhängig davon lokal erzeugen und separat hochladen.
 
 #### Deploy per Skript (empfohlen)
 
@@ -286,8 +238,9 @@ bash scripts/deploy.sh /pfad/zu/meiner.deploy.env
 
 #### Was das Skript macht
 
-- lädt `public/`, `backend.php` und Build-Metadaten hoch
+- lädt `public/`, `backend.php`, `src/platzbelegung/parse_matchplan.php` und Build-Metadaten hoch
 - lädt optional zusätzlich `config.yaml`, `.htaccess` und `data/latest.html` hoch
+- überträgt `.stats_password` nur bei `UPLOAD_STATS_PASSWORD=1` über FTPS, SFTP oder rsync
 - unterstützt `ftp`, `ftps`, `sftp` und `rsync`
 
 Hinweis: `data/latest.json` wird bewusst nicht mehr durch das Deploy-Skript erzeugt oder hochgeladen, weil das Scraping separat (z. B. via MSZ) gemanagt wird.
@@ -300,54 +253,13 @@ Hinweis: `data/latest.json` wird bewusst nicht mehr durch das Deploy-Skript erze
 - `.deploy.local.env` → lokale Datei mit echten Zugangsdaten, wird nicht committed
 - `.htaccess` → leitet Requests an `backend.php` weiter, damit `/` und `/api/...` auf klassischem Hosting funktionieren
 
-## Projektstruktur
-
-```
-Platzbelegung/
-├── config.yaml                        # Zentrale Konfiguration
-├── README.md
-├── pyproject.toml                     # Python-Paketdefinition
-├── package.json                       # npm scripts (startet PHP-Server)
-├── backend.php                        # PHP-Web-Server + API-Routen + Parsing-Funktionen
-├── parse_matchplan.php                # CLI: fussball.de abrufen + HTML parsen (Single Source of Truth)
-├── public/                            # Statisches Frontend (Web-UI)
-│   ├── index.html
-│   ├── app.js
-│   └── style.css
-├── src/
-│   └── platzbelegung/
-│       ├── __init__.py
-│       ├── config.py                  # Lädt config.yaml
-│       ├── scraper.py                 # Ruft parse_matchplan.php auf; kein eigenes HTML-Parsing
-│       ├── storage.py                 # JSON-Snapshot-Verwaltung
-│       ├── models.py                  # Datenmodelle (ScrapedGame, OccupancySlot, …)
-│       ├── parser.py                  # Spiele → Belegungsslots
-│       ├── render_html.py             # Jinja2-HTML-Generierung
-│       ├── display.py                 # Terminal-Ausgabe (rich)
-│       ├── main.py                    # CLI-Einstiegspunkt
-│       └── templates/
-│           └── occupancy.html.j2      # Geteilte HTML-Vorlage
-├── data/                              # Gitignoriert – generierte Daten
-│   ├── latest.json                    # Aktuellster Snapshot
-│   ├── latest.html                    # Generierte HTML-Datei
-│   └── snapshots/                     # Archiv aller Snapshots
-│       └── 2026-03-30T10-00-00-000000Z.json
-└── tests/
-    ├── test_scraper.py
-    ├── test_storage.py
-    ├── test_render_html.py
-    ├── test_parser.py
-    ├── test_display.py
-    └── (keine Node-Backend-Tests mehr)
-```
-
 ## Tests
 
 ```bash
-# Python
-pytest
+# Python und HTTP-Integration mit isoliertem PHP-Server
+python -m pytest -q
 
-# (optional) npm script
+# Kalenderlogik und PHP-Parser, ohne externe Netzwerkzugriffe
 npm test
 ```
 
@@ -361,7 +273,7 @@ npm test
   "config": {
     "club_id": "00ES8GNAVO00000PVV0AG08LVUPGND5I",
     "club_name": "SKV Hochberg",
-    "season": "2526",
+    "season": "2627",
     "venues": ["VENUE_ID"]
   },
   "games": [

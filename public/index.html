@@ -50,111 +50,35 @@
       </div>
       <div id="club-selection-dialog">
         <div id="recent-clubs" class="recent-clubs hidden"></div>
-        <div id="selected-club-info" class="selected-club-info hidden">
-        <div class="selected-club-label">Ausgewählte Vereine</div>
-        <div class="selected-club-cards">
-          <div class="selected-club-card">
-            <div class="selected-club-card-main">
-              <div class="selected-club-logo-wrap"><img class="selected-club-logo" src="https://www.fussball.de/export.media/-/action/getLogo/format/7/id/00ES8GNAVO00000RVV0AG08LVUPGND5I" alt="SGV Hochdorf" loading="lazy"></div>
-              <div class="selected-club-details">
-                <div class="selected-club-name">SGV Hochdorf</div>
-                <div class="selected-club-location">71686 Remseck am Neckar</div>
-              </div>
-            </div>
-            <div class="selected-club-actions">
-              <a class="btn btn-sm btn-secondary selected-club-link-btn" href="https://www.fussball.de/verein/sgv-hochdorf-wuerttemberg/-/id/00ES8GNAVO00000RVV0AG08LVUPGND5I" target="_blank" rel="noopener noreferrer">fussball.de</a>
-              <button class="btn btn-sm" data-club-id="00ES8GNAVO00000RVV0AG08LVUPGND5I" title="+ Training" aria-label="Training melden">+ Training</button>
-            </div>
-          </div>
-          <div class="selected-club-card selected-club-card--additional">
-            <div class="selected-club-card-main">
-              <div class="selected-club-logo-wrap"><img class="selected-club-logo" src="https://www.fussball.de/export.media/-/action/getLogo/format/7/id/00ES8GNAVO00009RVV0AG08LVUPGND5I" alt="VfB Neckarrems" loading="lazy"></div>
-              <div class="selected-club-details">
-                <div class="selected-club-name">VfB Neckarrems</div>
-                <div class="selected-club-location">71686 Remseck am Neckar</div>
-              </div>
-            </div>
-            <div class="selected-club-actions">
-              <a class="btn btn-sm btn-secondary selected-club-link-btn" href="https://www.fussball.de/verein/vfb-neckarrems-wuerttemberg/-/id/00ES8GNAVO00009RVV0AG08LVUPGND5I" target="_blank" rel="noopener noreferrer">fussball.de</a>
-              <button class="btn btn-sm" data-club-id="00ES8GNAVO00009RVV0AG08LVUPGND5I" title="+ Training" aria-label="Training melden">+ Training</button>
-              <button class="sg-remove-club-btn" data-club-id="00ES8GNAVO00009RVV0AG08LVUPGND5I" title="Verein entfernen" aria-label="Verein entfernen">×</button>
-            </div>
-          </div>
-          <div class="selected-club-card selected-club-card--additional">
-            <div class="selected-club-card-main">
-              <div class="selected-club-logo-wrap"><img class="selected-club-logo" src="https://www.fussball.de/export.media/-/action/getLogo/format/7/id/00ES8GNAVO00000PVV0AG08LVUPGND5I" alt="SKV Hochberg" loading="lazy"></div>
-              <div class="selected-club-details">
-                <div class="selected-club-name">SKV Hochberg</div>
-                <div class="selected-club-location">71686 Remseck am Neckar</div>
-              </div>
-            </div>
-            <div class="selected-club-actions">
-              <a class="btn btn-sm btn-secondary selected-club-link-btn" href="https://www.fussball.de/verein/skv-hochberg-wuerttemberg/-/id/00ES8GNAVO00000PVV0AG08LVUPGND5I" target="_blank" rel="noopener noreferrer">fussball.de</a>
-              <button class="btn btn-sm" data-club-id="00ES8GNAVO00000PVV0AG08LVUPGND5I" title="+ Training" aria-label="Training melden">+ Training</button>
-              <button class="sg-remove-club-btn" data-club-id="00ES8GNAVO00000PVV0AG08LVUPGND5I" title="Verein entfernen" aria-label="Verein entfernen">×</button>
-            </div>
-          </div>
-        </div>
-        </div>
-        <div class="club-search-heading">Verein hinzufügen</div>
+        <div id="selected-club-info" class="selected-club-info hidden"></div>
+        <label for="club-search-input" class="club-search-heading">Verein hinzufügen</label>
         <div class="input-row">
           <input
             type="text"
             id="club-search-input"
-            placeholder="Vereinsname oder fussball.de Verein-Link…"
+            placeholder="Vereinsname oder Link von fussball.de"
             autocomplete="off"
           />
           <button id="club-search-btn" class="btn btn-primary">Suchen</button>
         </div>
-        <div id="club-search-results" class="search-results hidden"></div>
-        <div id="sg-suggestion" class="sg-suggestion">
-        <div class="sg-suggestion-icon">🤝</div>
-        <div class="sg-suggestion-body">
-          <div class="sg-suggestion-title">Spielgemeinschaft erkannt</div>
-          <div class="sg-suggestion-text">Dieser Verein spielt in einer Spielgemeinschaft. Möchten Sie die Partnervereine hinzufügen, um alle Spiele und Spielstätten zu sehen?</div>
-          <div class="sg-suggestion-clubs">
-            <div class="sg-suggestion-club">
-              <img class="sg-club-logo" src="https://www.fussball.de/export.media/-/action/getLogo/format/7/id/00ES8GNAVO00000QVV0AG08LVUPGND5I" alt="" loading="lazy">
-              <span class="sg-club-name">SV Hochberg</span>
-              <span class="sg-club-loc">88348 Bad Saulgau</span>
-              <button class="btn btn-sm sg-add-btn" type="button" data-club-id="00ES8GNAVO00000QVV0AG08LVUPGND5I">Hinzufügen</button>
-            </div>
-          </div>
-        </div>
-        <button class="sg-dismiss-btn" type="button" aria-label="Schließen">×</button>
-        </div>
-        <details id="team-overview" class="team-overview">
-        <summary><span id="team-overview-summary">▸ 7 Mannschaften</span></summary>
+        <div id="club-search-results" aria-live="polite" class="search-results hidden"></div>
+        <div id="sg-suggestion" class="sg-suggestion hidden"></div>
+        <details id="team-overview" class="team-overview hidden">
+        <summary><span id="team-overview-summary">Mannschaften</span></summary>
         <div id="team-overview-loading" class="loading hidden">
           <span class="spinner"></span> Mannschaften werden geladen…
         </div>
-        <div id="team-overview-list" class="team-overview-list">
-          <div class="team-overview-table team-overview-table--head"><span>Team</span><span>Spielklasse</span><span></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM Hochberg/Hochdorf</span><span class="team-overview-comp">Herren | Kreisliga A; Kreisliga</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">VfB Neckarrems 1913 e.V.</span><span class="team-overview-comp">Herren | Kreisliga A; Kreisliga</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM SKV Hochberg/SGV Hochdorf/VfB Neckarrems</span><span class="team-overview-comp">A-Junioren | Bezirksfreundschaftsspiele</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM VfB Neckarrems/SKV Hochberg/SGV Hochdorf I</span><span class="team-overview-comp">D-Junioren | Kreisleistungsstaffel</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM VfB Neckarrems/SKV Hochberg/SGV Hochdorf II</span><span class="team-overview-comp">D-Junioren | Kreisstaffel</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM SKV Hochberg/SGV Hochdorf I</span><span class="team-overview-comp">E-Junioren | Kreisstaffel</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-          <div class="team-overview-table"><span class="team-overview-name">SGM SKV Hochberg/SGV Hochdorf II</span><span class="team-overview-comp">E-Junioren | Kreisstaffel</span><span class="team-overview-actions"><button class="btn btn-sm" title="+ Training" aria-label="Training melden">+ Training</button></span></div>
-        </div>
+        <div id="team-overview-list" class="team-overview-list"></div>
         </details>
         <div id="club-config-actions" class="config-actions config-actions-subtle">
-          <button id="save-club-config-btn" class="btn btn-sm btn-quiet" type="button">speichern</button>
-          <input
-            type="text"
-            id="club-config-id-input"
-            class="config-id-input"
-            placeholder="Konfig-ID"
-            autocomplete="off"
-          />
-          <button id="load-club-config-btn" class="btn btn-sm btn-quiet" type="button">laden</button>
+          <label for="club-config-id-input">Vereinsauswahl</label>
+          <input type="text" id="club-config-id-input" class="config-id-input" placeholder="Konfig-ID" maxlength="12" autocomplete="off" />
+          <button id="load-club-config-btn" class="btn btn-sm btn-quiet" type="button">Laden</button>
+          <button id="save-club-config-btn" class="btn btn-sm btn-secondary hidden" type="button">Neu speichern</button>
         </div>
       </div>
-      <div id="club-config-status" class="hint current-club hidden"></div>
-      <!-- public inline submit form removed; use modal +Training in cards / team rows -->
-
-      <!-- Modal is rendered at document root to avoid clipping and ensure correct overlay behavior -->
+      <div id="club-config-status" role="status" class="hint current-club hidden"></div>
+      <div id="error-msg" class="error-msg hidden" role="alert"></div>
     </section>
 
     <!-- Section 2: Belegungskalender -->
@@ -177,11 +101,11 @@
         </div>
       </div>
 
-      <div id="venues-loading" class="loading hidden">
-        <span class="spinner"></span> Spielstätten werden geladen…
-      </div>
+      <details id="training-overview" class="team-overview hidden">
+        <summary></summary>
+        <div class="team-overview-list"></div>
+      </details>
       <div id="venues-empty" class="empty-msg">Bitte zuerst einen Verein auswählen.</div>
-      <div id="venues-error" class="error-msg hidden"></div>
       <div id="venues-selection-inline" class="venues-selection-inline hidden">
         <div class="venues-selection-head">
           <span class="venues-selection-title">Spielstätten</span>
@@ -190,17 +114,19 @@
         <div id="venues-month-legend"></div>
       </div>
 
-      <div id="loading-indicator" class="loading hidden">
+      <div id="loading-indicator" role="status" class="loading hidden">
         <span class="spinner"></span> Spieldaten werden geladen…
       </div>
-      <div id="error-msg" class="error-msg hidden"></div>
+      <div id="games-error" class="error-msg hidden" role="alert">
+        <span id="games-error-text"></span>
+        <button id="retry-games" class="btn btn-sm btn-secondary" type="button">Erneut laden</button>
+      </div>
 
       <!-- Week view -->
       <div id="week-view" class="hidden">
         <div class="week-grid-wrap">
           <div class="week-grid" id="week-grid"></div>
         </div>
-        <div id="week-venues-checkboxes" class="week-venues-checkboxes"></div>
       </div>
 
       <!-- Month view -->
@@ -215,13 +141,17 @@
   </main>
 
   <!-- Modal for adding training (used by +Training buttons) -->
-  <div id="training-modal" class="game-modal-overlay hidden" role="dialog" aria-hidden="true">
-    <div class="game-modal" role="document" aria-label="Trainingsplan ergaenzen">
+  <dialog id="training-modal" class="game-modal-overlay" aria-label="Training melden">
+    <div class="game-modal">
       <div class="game-modal-header" style="background:var(--primary);">
-        <div class="game-modal-category">Trainingsplan ergaenzen</div>
+        <div class="game-modal-category">Training melden</div>
         <button id="training-modal-close" class="game-modal-close" aria-label="Schließen">×</button>
       </div>
       <div class="game-modal-body">
+        <div class="editor-field">
+          <label for="training-modal-club">Verein</label>
+          <select id="training-modal-club"></select>
+        </div>
         <div class="editor-field">
           <label for="training-modal-team">Mannschaft</label>
           <select id="training-modal-team"></select>
@@ -236,20 +166,20 @@
         </div>
         <div class="editor-field">
           <label for="training-modal-url">Link (optional)</label>
-          <input id="training-modal-url" type="text" placeholder="https://..." />
+          <input id="training-modal-url" type="url" maxlength="2048" placeholder="https://..." />
         </div>
         <div class="editor-field">
           <label for="training-modal-text">Freitext (optional)</label>
-          <textarea id="training-modal-text" rows="6" placeholder="z.B. Montag 17:30-19:00 Kunstrasen, Mittwoch 18:00-19:30 Stadion ..."></textarea>
+          <textarea id="training-modal-text" maxlength="4096" rows="6" placeholder="z.B. Montag 17:30-19:00 Kunstrasen, Mittwoch 18:00-19:30 Stadion ..."></textarea>
         </div>
         <div class="editor-actions">
           <button id="training-modal-submit" class="btn btn-primary">Senden</button>
           <button id="training-modal-cancel" class="btn btn-secondary">Abbrechen</button>
         </div>
-        <div id="training-modal-msg" class="editor-status" style="display:none;margin-top:0.6rem"></div>
+        <div id="training-modal-msg" role="status" class="editor-status" style="display:none;margin-top:0.6rem"></div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <footer>
     <p>

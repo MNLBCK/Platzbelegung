@@ -2,31 +2,8 @@
 
 declare(strict_types=1);
 
-/**
- * Standalone CLI-Hilfsskript: Vereinsspielplan von fussball.de abrufen und parsen.
- *
- * Diese Datei ist die Version, die mit dem Python-Paket ausgeliefert wird.
- * Sie enthält alle benötigten PHP-Funktionen inline und hat keine externen
- * PHP-Abhängigkeiten (kein require backend.php), damit sie auch in einer
- * installierten wheel/venv-Umgebung funktioniert.
- *
- * Verwendung:
- *   php parse_matchplan.php --id=CLUB_ID --date-from=YYYY-MM-DD --date-to=YYYY-MM-DD [--max=N] [--timeout=N]
- *
- * Ausgabe: JSON-Array der geparsten Spiele auf stdout.
- * Fehler: Meldung auf stderr, Exit-Code != 0.
- */
-
-if (PHP_SAPI !== 'cli') {
-    http_response_code(403);
-    exit(1);
-}
-
+// Gemeinsamer Spielplanparser für den Webserver und die installierte CLI.
 const FUSSBALL_DE_BASE = 'https://www.fussball.de';
-
-// ---------------------------------------------------------------------------
-// Helper functions (inlined from backend.php)
-// ---------------------------------------------------------------------------
 
 function normalizeText(?string $value): string
 {
@@ -66,11 +43,17 @@ function httpGet(string $url, int $timeout = 15): string
             'method' => 'GET',
             'header' => implode("\r\n", $headers),
             'timeout' => $timeout,
+            'follow_location' => 0,
         ],
     ]);
 
-    $resp = @file_get_contents($url, false, $ctx);
-    if ($resp === false) {
+    $stream = @fopen($url, 'rb', false, $ctx);
+    if (!$stream) throw new RuntimeException("Request failed: $url");
+    $status = stream_get_meta_data($stream)['wrapper_data'][0] ?? '';
+    $resp = stream_get_contents($stream);
+    $timedOut = stream_get_meta_data($stream)['timed_out'];
+    fclose($stream);
+    if ($resp === false || $timedOut || !preg_match('~^HTTP/\S+ 2\d\d\b~', $status)) {
         throw new RuntimeException("Request failed: $url");
     }
     return $resp;
@@ -88,14 +71,11 @@ function parseGermanDate(string $dateStr, string $timeStr): ?DateTimeImmutable
         return null;
     }
 
-    $hour = '00';
-    $min = '00';
-    if (preg_match('/(\d{2}):(\d{2})/', $timeStr, $tm)) {
-        $hour = $tm[1];
-        $min = $tm[2];
-    }
+    if (!preg_match('/(\d{2}):(\d{2})/', $timeStr, $tm)) return null;
+    [, $hour, $min] = $tm;
 
-    return DateTimeImmutable::createFromFormat('Y-m-d H:i', "$y-$mth-$d $hour:$min") ?: null;
+    if (!checkdate((int)$mth, (int)$d, (int)$y) || $hour > 23 || $min > 59) return null;
+    return DateTimeImmutable::createFromFormat('!Y-m-d H:i', "$y-$mth-$d $hour:$min", new DateTimeZone('Europe/Berlin')) ?: null;
 }
 
 function formatGermanDate(DateTimeImmutable $date): string
@@ -106,7 +86,7 @@ function formatGermanDate(DateTimeImmutable $date): string
 function isCancelledGameStatus(string $text): bool
 {
     $normalized = mb_strtolower(normalizeText($text), 'UTF-8');
-    return in_array($normalized, ['absetzung', 'abgesetzt', 'abgesagt', 'ausgefallen', 'annulliert'], true);
+    return in_array($normalized, ['absetzung', 'abgesetzt', 'abgesagt', 'ausfall', 'ausgefallen', 'annulliert'], true);
 }
 
 function createXPathFromHtml(string $html): DOMXPath
@@ -227,11 +207,24 @@ function parseGameDetail(string $url, int $timeout = 15): array
     ];
 }
 
-function parseClubMatchplanHtml(string $html, int $timeout = 15): array
+function parseClubMatchplanHtml(string $html, int $timeout = 15, ?int &$nextOffset = null): array
 {
     $xpath = createXPathFromHtml($html);
 
-    $rows = $xpath->query('//table[contains(@class,"table-striped")]/tbody/tr');
+    $table = '//table[contains(@class,"table-striped")]';
+    if (!$xpath->query($table)->length) {
+        throw new RuntimeException('Keine Spielplantabelle in der Antwort von fussball.de.');
+    }
+    $nextOffset = null;
+    $more = $xpath->query($table . '//tr[contains(@class,"load-more")]')->item(0);
+    if ($more) {
+        $defaults = $xpath->evaluate('string(.//form/@data-ajax-defaults)', $more);
+        if (!preg_match('/["\x27]offset["\x27]\s*:\s*(\d+)/', $defaults, $match)) {
+            throw new RuntimeException('Spielplan enthält keinen lesbaren Folge-Offset.');
+        }
+        $nextOffset = (int)$match[1];
+    }
+    $rows = $xpath->query($table . '/tbody/tr');
     $games = [];
     $currentDate = '';
     $currentTime = '';
@@ -240,16 +233,23 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
     foreach ($rows as $i => $row) {
         $class = ' ' . ($row->attributes?->getNamedItem('class')?->nodeValue ?? '') . ' ';
 
-        if (str_contains($class, ' row-headline ') || str_contains($class, ' row-venue ')) {
+        if (str_contains($class, ' row-headline ')) {
+            if (preg_match('/\d{2}\.\d{2}\.(?:\d{4}|\d{2})/', $row->textContent, $date)) {
+                $currentDate = $date[0];
+            }
+            continue;
+        }
+        if (str_contains($class, ' row-venue ')) {
             continue;
         }
 
         if (str_contains($class, ' row-competition ')) {
             $dateText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-date")][1])', $row));
             $competitionText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-team")][1])', $row));
-            preg_match('/(\d{2}\.\d{2}\.(?:\d{2}|\d{4}))/', $dateText, $dm);
+            preg_match('/(\d{2}\.\d{2}\.(?:\d{4}|\d{2}))/', $dateText, $dm);
             preg_match('/(\d{2}:\d{2})/', $dateText, $tm);
-            $currentDate = $dm[1] ?? '';
+            // Am selben Tag steht in den Folgezeilen oft nur noch die Uhrzeit.
+            $currentDate = $dm[1] ?? $currentDate;
             $currentTime = $tm[1] ?? '';
             $currentCompetition = $competitionText;
             continue;
@@ -269,6 +269,9 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
             if (!$cell) return '';
 
             $img = $xpath->evaluate('string(.//img[1]/@src)', $cell);
+            if ($img === '') {
+                $img = $xpath->evaluate('string(.//*[@data-responsive-image]/@data-responsive-image)', $cell);
+            }
             if ($img === '') {
                 $img = $xpath->evaluate('string(.//img[1]/@data-src)', $cell);
             }
@@ -297,7 +300,8 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
         };
 
         $rawScoreText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-score") or contains(@class,"column-result")][1])', $row));
-        if (isCancelledGameStatus($rawScoreText)) {
+        // Bei Verlegungen verweist die alte Zeile im Ergebnisfeld auf den neuen Termin.
+        if (isCancelledGameStatus($rawScoreText) || preg_match('/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/', $rawScoreText)) {
             continue;
         }
 
@@ -315,6 +319,8 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
             $gameUrl = toAbsoluteUrl((string)($xpath->evaluate('string(.//a[contains(@href,"/spiel/")][1]/@href)', $row) ?: ''));
         }
 
+        if (!str_starts_with($gameUrl, FUSSBALL_DE_BASE . '/')) $gameUrl = '';
+
         $venueName = '';
         for ($j = $i + 1; $j < $rows->length; $j++) {
             $next = $rows->item($j);
@@ -331,7 +337,7 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
 
         $homeLogoUrl = $extractLogo($homeCell);
         $guestLogoUrl = $extractLogo($guestCell);
-        $detail = $gameUrl !== '' ? parseGameDetail($gameUrl, $timeout) : [];
+        $detail = $venueName === '' && $gameUrl !== '' ? parseGameDetail($gameUrl, $timeout) : [];
         if (($homeLogoUrl === '' || $guestLogoUrl === '') && !empty($detail)) {
             $homeLogoUrl = $homeLogoUrl !== '' ? $homeLogoUrl : ($detail['homeLogoUrl'] ?? '');
             $guestLogoUrl = $guestLogoUrl !== '' ? $guestLogoUrl : ($detail['guestLogoUrl'] ?? '');
@@ -365,40 +371,78 @@ function parseClubMatchplanHtml(string $html, int $timeout = 15): array
     return $games;
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
+function validMatchplanRange(string $from, string $to): bool
+{
+    foreach ([$from, $to] as $date) {
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $date, $parts)
+            || !checkdate((int)$parts[2], (int)$parts[3], (int)$parts[1])) return false;
+    }
+    return $from <= $to;
+}
+
+function collectMatchplanPages(callable $loadPage, ?int $max, int $timeout): array
+{
+    $games = [];
+    $seen = [];
+    $offset = 0;
+    $deadline = microtime(true) + $timeout + 25;
+    do {
+        $html = $loadPage($offset);
+        $page = parseClubMatchplanHtml($html, $timeout, $nextOffset);
+        $before = count($games);
+        foreach ($page as $game) {
+            $key = $game['gameUrl'] ?: serialize([$game['startDate'], $game['homeTeam'], $game['guestTeam'], $game['venueId'], $game['competition']]);
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $games[] = $game;
+            if (count($games) === $max) return $games;
+        }
+        if ($nextOffset === null) break;
+        if ($nextOffset <= $offset || ($page && count($games) === $before) || microtime(true) >= $deadline) {
+            throw new RuntimeException('Spielplan konnte nicht vollständig geladen werden.');
+        }
+        $offset = $nextOffset;
+    } while (true);
+    return $games;
+}
+
+function fetchClubMatchplan(string $id, string $dateFrom, string $dateTo, ?int $max, int $matchType = 1, int $timeout = 15): array
+{
+    $size = min(200, $max ?? 200);
+    $url = FUSSBALL_DE_BASE . '/ajax.club.matchplan/-/id/' . rawurlencode($id)
+        . "/mode/PAGE/show-filter/false/max/$size/datum-von/$dateFrom/datum-bis/$dateTo"
+        . "/match-type/$matchType/show-venues/checked/offset/";
+    return collectMatchplanPages(fn(int $offset) => httpGet($url . $offset, $timeout), $max, $timeout);
+}
+
+if (defined('PLATZBELEGUNG_WEB')) return;
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit(1);
+}
 
 $opts = getopt('', ['id:', 'date-from:', 'date-to:', 'max:', 'timeout:']);
 
 $id       = trim((string)($opts['id'] ?? ''));
 $dateFrom = trim((string)($opts['date-from'] ?? ''));
 $dateTo   = trim((string)($opts['date-to'] ?? ''));
-$max      = min(max((int)($opts['max'] ?? 100), 1), 200);
+$max      = isset($opts['max']) ? max((int)$opts['max'], 1) : null;
 $timeout  = max(1, (int)($opts['timeout'] ?? 15));
 
 if ($id === '' || $dateFrom === '' || $dateTo === '') {
     fwrite(STDERR, "Fehler: --id, --date-from und --date-to sind erforderlich.\n");
-    fwrite(STDERR, "Verwendung: php parse_matchplan.php --id=CLUB_ID --date-from=YYYY-MM-DD --date-to=YYYY-MM-DD [--timeout=N]\n");
+    fwrite(STDERR, "Verwendung: php parse_matchplan.php --id=CLUB_ID --date-from=YYYY-MM-DD --date-to=YYYY-MM-DD [--max=N] [--timeout=N]\n");
     exit(1);
 }
 
-if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
-    fwrite(STDERR, "Fehler: Datumsformat muss YYYY-MM-DD sein.\n");
+if (!validMatchplanRange($dateFrom, $dateTo)) {
+    fwrite(STDERR, "Fehler: Gültiger Zeitraum im Format YYYY-MM-DD erforderlich.\n");
     exit(1);
 }
-
-$url = FUSSBALL_DE_BASE
-    . '/ajax.club.matchplan/-/id/' . rawurlencode($id)
-    . '/mode/PAGE/show-filter/false/max/' . rawurlencode((string)$max)
-    . '/datum-von/' . rawurlencode($dateFrom)
-    . '/datum-bis/' . rawurlencode($dateTo)
-    . '/match-type/1/show-venues/checked/offset/0';
 
 try {
-    $html  = httpGet($url, $timeout);
-    $games = parseClubMatchplanHtml($html, $timeout);
-    echo json_encode($games, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+    $games = fetchClubMatchplan($id, $dateFrom, $dateTo, $max, 1, $timeout);
+    echo json_encode($games, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
     exit(0);
 } catch (Throwable $e) {
     fwrite(STDERR, sprintf(

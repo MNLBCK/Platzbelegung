@@ -9,8 +9,7 @@ der fussball.de-HTML-Struktur. Dieses Modul enthält nur noch:
 - :func:`filter_games_by_venue_configs`: filtert Spiele nach VenueConfig (ID, Alias, Muster).
 
 Doppelte HTML-Parsing-Logik in Python wurde entfernt; sämtliche Normalisierung
-und HTML-Parsing findet ausschließlich in ``backend.php`` /
-``parse_matchplan.php`` statt.
+und HTML-Parsing findet ausschließlich in ``parse_matchplan.php`` statt.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from platzbelegung.config import ScraperConfig, get_date_range
+from platzbelegung.config import DateRangeConfig, ScraperConfig, VenueConfig, get_date_range
 from platzbelegung.models import ScrapedGame
 
 logger = logging.getLogger(__name__)
@@ -94,14 +93,14 @@ def _normalize_venue_name(name: str) -> str:
 
 def filter_games_by_venue_configs(
     games: list[ScrapedGame],
-    venue_configs: list,
+    venue_configs: list[VenueConfig],
 ) -> list[ScrapedGame]:
     """Filtert Spiele nach Sportstätten-Konfigurationen (IDs, Aliases, Muster).
 
     Ein Spiel wird aufgenommen, wenn mindestens eine dieser Bedingungen zutrifft:
     - Die ``venue_id`` des Spiels stimmt mit der ``id`` in der Konfiguration überein.
     - Der normalisierte ``venue_name`` des Spiels stimmt mit einem normalisierten
-      Alias aus der Konfiguration überein.
+      Namen oder Alias aus der Konfiguration überein.
     - Der ``venue_name`` des Spiels passt auf ein Regex-Muster (``name_patterns``).
 
     Nicht gematchte Ortsnamen werden auf DEBUG-Ebene protokolliert.
@@ -119,7 +118,7 @@ def filter_games_by_venue_configs(
     compiled: list[tuple] = []
     for vc in venue_configs:
         patterns = []
-        for pat in getattr(vc, "name_patterns", []):
+        for pat in vc.name_patterns:
             try:
                 patterns.append(re.compile(pat, re.IGNORECASE))
             except re.error as exc:
@@ -136,12 +135,12 @@ def filter_games_by_venue_configs(
         match_found = False
 
         for vc, patterns in compiled:
-            if getattr(vc, "id", "") and game_venue_id == vc.id:
+            if vc.id and game_venue_id == vc.id:
                 match_found = True
                 break
 
-            for alias in getattr(vc, "aliases", []):
-                if _normalize_venue_name(alias) == game_venue_norm:
+            for alias in [vc.name, *vc.aliases]:
+                if game_venue_norm and _normalize_venue_name(alias) == game_venue_norm:
                     match_found = True
                     break
             if match_found:
@@ -192,7 +191,8 @@ class FussballDeScraper:
         self,
         club_id: str,
         season: str | None = None,
-        limit: int = 100,
+        limit: int | None = None,
+        date_range: DateRangeConfig | None = None,
     ) -> list[ScrapedGame]:
         """Scrapt alle Spiele eines Vereins über ``parse_matchplan.php``.
 
@@ -203,7 +203,8 @@ class FussballDeScraper:
         Args:
             club_id: ID des Vereins (aus der fussball.de-URL).
             season: Nicht mehr verwendet (Datum wird aus ``get_date_range()`` ermittelt).
-            limit: Maximale Anzahl der zu ladenden Spiele.
+            date_range: Zeitraum des aufrufenden Programms.
+            limit: Optionale Obergrenze, standardmäßig alle Seiten.
 
         Returns:
             Liste der gefundenen Spiele als ScrapedGame-Objekte.
@@ -219,7 +220,9 @@ class FussballDeScraper:
                 "PLATZBELEGUNG_PHP_SCRIPT auf den korrekten Pfad zeigt."
             )
 
-        date_from, date_to = get_date_range()
+        if limit is not None and limit <= 0:
+            return []
+        date_from, date_to = get_date_range(date_range)
         scraped_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         logger.debug(
@@ -235,7 +238,7 @@ class FussballDeScraper:
                     f"--id={club_id}",
                     f"--date-from={date_from.strftime('%Y-%m-%d')}",
                     f"--date-to={date_to.strftime('%Y-%m-%d')}",
-                    f"--max={min(limit, 200)}",
+                    *([f"--max={limit}"] if limit is not None else []),
                     f"--timeout={self._cfg.timeout_seconds}",
                 ],
                 capture_output=True,
@@ -264,14 +267,15 @@ class FussballDeScraper:
                 f"Ungültige JSON-Ausgabe vom PHP-Parser: {exc}"
             ) from exc
 
-        if not isinstance(games_data, list):
-            logger.warning("PHP-Parser lieferte kein Array zurück")
-            return []
+        if not isinstance(games_data, list) or any(
+            not isinstance(g, dict) or not g.get("startDate") or not g.get("homeTeam")
+            for g in games_data
+        ):
+            raise RuntimeError("Ungültige Spielplandaten vom PHP-Parser")
 
         games = [
             ScrapedGame.from_dict(g, scraped_at)
             for g in games_data
-            if isinstance(g, dict)
         ]
 
         logger.info(

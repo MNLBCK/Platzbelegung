@@ -85,3 +85,16 @@ class TestRenderHtml:
         output = tmp_path / "result.html"
         returned = render_html(_make_slots(), output_path=output)
         assert returned == output
+
+
+def test_external_values_are_text_and_source_requires_http(tmp_path):
+    slots = _make_slots()
+    slots[0].team_name = "<b>Gast</b>"
+    slots[0].is_training = True
+    slots[0].source_url = "javascript:void(0)"
+    slots[1].is_training = True
+    slots[1].source_url = "https://example.org/plan"
+    html = render_html(slots, tmp_path / "out.html").read_text()
+    assert "&lt;b&gt;Gast&lt;/b&gt;" in html
+    assert "javascript:" not in html
+    assert 'href="https://example.org/plan"' in html

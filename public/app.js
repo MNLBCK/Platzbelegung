@@ -21,11 +21,12 @@ function deleteCookie(name) {
 
 // ===================== Session Storage (game data only) =====================
 
-const SESSION_KEY = 'pb_session_v1';
+const SESSION_KEY = 'pb_session_v2';
 
 function saveSession() {
   try {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify({
+      savedAt: Date.now(),
       clubId: state.club ? state.club.id : null,
       additionalClubIds: state.additionalClubs.map(c => c.id),
       games: state.games,
@@ -40,7 +41,7 @@ function loadSession() {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || !parsed.savedAt || Date.now() - parsed.savedAt > 300000) return null;
     return {
       ...parsed,
       games: sanitizeGames(parsed.games),
@@ -67,8 +68,8 @@ const VENUE_COLORS = [
 // Colors per youth/team category (German football classification)
 const TEAM_CATEGORY_COLORS = {
   'A-Junioren': '#c62828',
-  'B-Junioren': '#e65100',
-  'C-Junioren': '#f9a825',
+  'B-Junioren': '#b44100',
+  'C-Junioren': '#995500',
   'D-Junioren': '#558b2f',
   'E-Junioren': '#00695c',
   'F-Junioren': '#0277bd',
@@ -94,8 +95,7 @@ const state = {
   venues: [],
   venueShortNames: {},
   selectedVenueIds: null,   // null = all; array = explicit selection
-  currentWeekStart: null,
-  currentMonth: null,
+  selectedDate: new Date(),
   view: 'week',
   loadedFrom: '',
   loadedTo: '',
@@ -134,7 +134,11 @@ function showError(msg) {
 
 function sanitizeGame(game) {
   if (!game || typeof game !== 'object') return game;
-  return { ...game, result: '' };
+  return {
+    ...game,
+    gameUrl: game.gameUrl?.startsWith('https://www.fussball.de/') ? game.gameUrl : '',
+    result: '',
+  };
 }
 
 function sanitizeGames(games) {
@@ -185,51 +189,12 @@ function setTeamOverviewLoading() {
 
 // ===================== Submit Training Link (public) =====================
 
-async function submitTrainingLink() {
-  const urlEl = $('submit-training-url');
-  const teamEl = $('submit-training-team');
-  const msgEl = $('submit-training-msg');
-  if (!urlEl || !msgEl) return;
-  const source = String(urlEl.value || '').trim();
-  const team = String(teamEl?.value || '').trim();
-  if (!source) { msgEl.textContent = 'Bitte eine URL eingeben.'; return; }
-
-  try {
-    const resp = await fetch('/api/requests/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_url: source, team: team }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      msgEl.textContent = data.error || 'Fehler beim Einreichen.';
-    } else {
-      msgEl.textContent = 'Danke — Anfrage wurde eingereicht (id: ' + (data.id || '') + ').';
-      urlEl.value = '';
-      if (teamEl) teamEl.value = '';
-    }
-  } catch (e) {
-    msgEl.textContent = 'Netzwerkfehler beim Einreichen.';
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  const submitBtn = $('submit-training-btn');
-  if (submitBtn) submitBtn.addEventListener('click', submitTrainingLink);
-  // wire club +Training button
-  const addClubBtn = $('add-training-club-btn');
-  if (addClubBtn) addClubBtn.addEventListener('click', () => openTrainingModal());
-  // modal handlers
-  const modal = $('training-modal');
-  const modalClose = $('training-modal-close');
-  const modalCancel = $('training-modal-cancel');
-  const modalSubmit = $('training-modal-submit');
-  if (modalClose) modalClose.addEventListener('click', closeTrainingModal);
-  if (modalCancel) modalCancel.addEventListener('click', closeTrainingModal);
-  if (modalSubmit) modalSubmit.addEventListener('click', submitTrainingModal);
-});
-
-function openTrainingModal(preselectedTeam) {
+function openTrainingModal(preselectedTeam, clubId) {
+  const clubSelect = $('training-modal-club');
+  const clubs = getAllClubs();
+  clubSelect.replaceChildren(...clubs.map(c => new Option(c.name || c.id, c.id)));
+  if (clubId) clubSelect.value = clubId;
+  if (!clubId && clubs.length > 1) clubSelect.selectedIndex = -1;
   const modal = $('training-modal');
   const teamSelect = $('training-modal-team');
   const urlInput = $('training-modal-url');
@@ -255,15 +220,7 @@ function openTrainingModal(preselectedTeam) {
     if (compInput) compInput.value = o.dataset.comp || '';
   };
   msg.style.display = 'none';
-  showEl(modal, true);
-  modal.setAttribute('aria-hidden', 'false');
-}
-
-function closeTrainingModal() {
-  const modal = $('training-modal');
-  if (!modal) return;
-  showEl(modal, false);
-  modal.setAttribute('aria-hidden', 'true');
+  modal.showModal();
 }
 
 async function submitTrainingModal() {
@@ -279,16 +236,30 @@ async function submitTrainingModal() {
   const team = teamSelect ? String(teamSelect.value || '') : '';
   const ageClass = ageInput ? String(ageInput.value || '').trim() : '';
   const competition = compInput ? String(compInput.value || '').trim() : '';
+  const selectedClub = $('training-modal-club').selectedOptions[0];
+  if (!selectedClub) {
+    msg.textContent = 'Bitte den Verein auswählen.';
+    msg.style.display = 'block';
+    return;
+  }
+  if (source && (!/^https?:\/\//i.test(source) || !urlInput.checkValidity())) {
+    msg.textContent = 'Bitte einen gültigen Link mit http:// oder https:// eingeben.';
+    msg.style.display = 'block';
+    return;
+  }
   if (!source && !text) {
     msg.textContent = 'Bitte einen Link oder Freitext eingeben.';
     msg.style.display = 'block';
     return;
   }
+  const submit = $('training-modal-submit');
+  submit.disabled = true;
   try {
     const resp = await fetch('/api/requests/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        club_name: selectedClub.text,
         source_url: source,
         text: text,
         team: team,
@@ -301,16 +272,14 @@ async function submitTrainingModal() {
       msg.textContent = data.error || 'Fehler beim Einreichen.';
       msg.style.display = 'block';
     } else {
-      msg.textContent = 'Danke — Anfrage eingereicht (id: ' + (data.id || '') + ').';
-      msg.style.display = 'block';
-      urlInput.value = '';
-      if (textInput) textInput.value = '';
-      // clear and close after short delay
-      setTimeout(() => { closeTrainingModal(); }, 1200);
+      $('training-modal').close();
+      showConfigStatus('Danke, die Trainingsanfrage für ' + selectedClub.text + ' wurde eingereicht.');
     }
   } catch (e) {
     msg.textContent = 'Netzwerkfehler beim Einreichen.';
     msg.style.display = 'block';
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -360,7 +329,7 @@ function escapeHtml(str) {
 
 function extractClubId(input) {
   const trimmed = String(input || '').trim();
-  const match = trimmed.match(/\/verein\/.+?\/-\/id\/([^/?#]+)/);
+  const match = trimmed.match(/\/verein\/(?:[^/]+\/)?-\/id\/([A-Za-z0-9_-]+)/);
   return match ? match[1] : null;
 }
 
@@ -372,12 +341,20 @@ function formatInputDate(date) {
   ].join('-');
 }
 
+function visibleRange() {
+  const date = state.selectedDate;
+  const start = state.view === 'week' ? getMonday(date) : new Date(date.getFullYear(), date.getMonth(), 1);
+  const end = state.view === 'week'
+    ? addDays(start, 6)
+    : new Date(start.getFullYear(), start.getMonth() + 1, 0);
+  return { start, end };
+}
+
 function getDefaultDateRange() {
-  const today = new Date();
-  const endOfNextMonth = new Date(today.getFullYear(), today.getMonth() + 2, 0);
+  const { start } = visibleRange();
   return {
-    dateFrom: formatInputDate(today),
-    dateTo: formatInputDate(endOfNextMonth),
+    dateFrom: formatInputDate(new Date(start.getFullYear(), start.getMonth(), 1)),
+    dateTo: formatInputDate(new Date(start.getFullYear(), start.getMonth() + 2, 0)),
   };
 }
 
@@ -402,6 +379,11 @@ function isSameDay(a, b) {
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
   );
+}
+
+// Kalenderdatum am Spielort beibehalten, auch in anderen Browser-Zeitzonen.
+function gameDay(game) {
+  return new Date(game.startDate.slice(0, 10) + 'T00:00:00');
 }
 
 function fmtFull(date) {
@@ -498,7 +480,8 @@ function computeVenueShortNames(venues) {
 
     let suffix = 2;
     while (usedShort.has(shortName)) {
-      shortName = truncateShortName(base + ' #' + suffix);
+      const number = ' #' + suffix;
+      shortName = truncateShortName(base, 32 - number.length) + number;
       suffix += 1;
     }
 
@@ -624,12 +607,8 @@ function getOpponentLogoUrl(game) {
 
 function getClubUrl(club) {
   if (!club || !club.id) return '';
-  if (club.url) return club.url;
+  if (club.url && club.url.startsWith('https://www.fussball.de/')) return club.url;
   return 'https://www.fussball.de/verein/-/id/' + encodeURIComponent(club.id) + '#!/';
-}
-
-function getGameResult(game) {
-  return '';
 }
 
 function getTeamSortRank(entry) {
@@ -768,8 +747,7 @@ function renderTeamOverview() {
 function updateSectionVisibility() {
   const hasClub = !!(state.club && state.club.id);
   showEl($('section-kalender'), hasClub);
-  showEl($('club-config-actions'), hasClub);
-  if (!hasClub) showEl($('club-config-status'), false);
+  showEl($('save-club-config-btn'), hasClub);
 }
 
 function updateClubSectionTitle() {
@@ -851,7 +829,8 @@ function saveVenuesCookie() {
 async function fetchSharedConfig(configId) {
   const cleanId = sanitizeConfigId(configId);
   if (!cleanId) return null;
-  const resp = await fetch('/api/shared-config?id=' + encodeURIComponent(cleanId));
+  const resp = await fetch('/api/shared-config?id=' + encodeURIComponent(cleanId)).catch(() => null);
+  if (!resp) return null;
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) return null;
   return data;
@@ -907,6 +886,8 @@ function sanitizeConfigId(value) {
 
 function updateUrlConfigParam(configId) {
   const url = new URL(window.location.href);
+  for (const key of ['clubId', 'clubName', 'clubLogoUrl', 'clubLocation']) url.searchParams.delete(key);
+  if (!configId) $('club-config-id-input').value = '';
   if (configId) url.searchParams.set(URL_CONFIG_PARAM, configId);
   else url.searchParams.delete(URL_CONFIG_PARAM);
   window.history.replaceState({}, '', url.toString());
@@ -921,7 +902,7 @@ function showConfigStatus(message, isError = false) {
   showEl(el, !!message);
 }
 
-function applyClubConfig(configId, config, compactMode = false) {
+function applyClubConfig(config, compactMode = false) {
   if (!config || !config.club || !config.club.id) return false;
   state.club = config.club;
   state.additionalClubs = Array.isArray(config.additionalClubs) ? config.additionalClubs : [];
@@ -950,7 +931,7 @@ async function loadConfigById(configId, compactMode = false) {
   if (!cleanId) return false;
   const config = await fetchSharedConfig(cleanId);
   if (!config) return false;
-  const applied = applyClubConfig(cleanId, config, compactMode);
+  const applied = applyClubConfig(config, compactMode);
   if (!applied) return false;
   const input = $('club-config-id-input');
   if (input) input.value = cleanId;
@@ -967,13 +948,16 @@ async function saveCurrentConfig() {
     return;
   }
   const input = $('club-config-id-input');
-  const configId = sanitizeConfigId(input ? input.value : '');
+  const currentId = new URLSearchParams(location.search).get(URL_CONFIG_PARAM);
+  const configId = sanitizeConfigId(input.value);
+  const saveButton = $('save-club-config-btn');
+  saveButton.disabled = true;
   try {
     const resp = await fetch('/api/shared-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: configId || null,
+        id: configId && configId !== currentId ? configId : null,
         club: state.club,
         additionalClubs: state.additionalClubs,
       }),
@@ -993,6 +977,8 @@ async function saveCurrentConfig() {
     renderRecentClubs();
   } catch (e) {
     showConfigStatus('Netzwerkfehler beim Speichern.', true);
+  } finally {
+    saveButton.disabled = false;
   }
 }
 
@@ -1018,7 +1004,7 @@ function saveRecentClub(club) {
 
 function renderRecentClubs() {
   const container = $('recent-clubs');
-  const clubs = loadRecentClubs();
+  const clubs = loadRecentClubs().filter(c => !getAllClubs().some(current => c.id === current.id));
   const recentConfigs = readRecentConfigs();
   if (!clubs.length && !recentConfigs.length) { showEl(container, false); return; }
   const recentItems = [];
@@ -1094,28 +1080,10 @@ function renderRecentClubs() {
 // ===================== Club Selection =====================
 
 function selectClub(club) {
-  state.club = club;
-  state.additionalClubs = [];
-  state.compactClubSelection = false;
-  state.games = [];
-  state.venues = [];
-  state.venueShortNames = {};
-  state.loadedFrom = '';
-  state.loadedTo = '';
-  state.selectedVenueIds = null;
-  saveClubCookie();
-  saveAdditionalClubsCookie();
   saveRecentClub(club);
-  saveVenuesCookie();
+  applyClubConfig({ club });
   updateUrlConfigParam('');
   showConfigStatus('');
-  renderSelectedClub();
-  renderCompactClubSelection();
-  renderRecentClubs();
-  updateSectionVisibility();
-  renderVenueCheckboxes();
-  setTeamOverviewLoading();
-  hideSGSuggestion();
   $('club-search-input').value = '';
   const resultsEl = $('club-search-results');
   resultsEl.innerHTML = '';
@@ -1123,7 +1091,33 @@ function selectClub(club) {
   autoLoadGames();
 }
 
+let trainingSnapshot;
+
+function renderTraining() {
+  const { config, training_sessions, generated_at } = trainingSnapshot || {};
+  const panel = $('training-overview');
+  const selected = config?.club_id && getAllClubs().some(c => c.id === config.club_id);
+  const sessions = selected && Array.isArray(training_sessions)
+    ? training_sessions.filter(s => s.clubName === config.club_name) : [];
+  showEl(panel, sessions.length > 0);
+  if (!sessions.length) return;
+
+  panel.querySelector('summary').textContent = 'Trainingszeiten · ' + config.club_name + ' (' + sessions.length + ')';
+  sessions.sort((a, b) => a.weekday - b.weekday || a.startTime.localeCompare(b.startTime));
+  const rows = sessions.map(s => {
+    const team = escapeHtml(s.teamName);
+    const link = /^https?:\/\//i.test(s.sourceUrl)
+      ? '<a href="' + escapeHtml(s.sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + team + '</a>' : team;
+    return '<tr><th scope="row">' + DE_DAYS[(s.weekday + 1) % 7] + '</th><td>' +
+      escapeHtml(s.startTime) + '–' + escapeHtml(s.endTime) + '</td><td>' + link + '</td></tr>';
+  });
+  panel.querySelector('.team-overview-list').innerHTML =
+    '<table aria-label="Wöchentliche Trainingszeiten"><tbody>' + rows.join('') + '</tbody></table>' +
+    '<small>Abgerufen am ' + escapeHtml(formatMetaDate(generated_at)) + ' · Keine bestätigte Platzbelegung</small>';
+}
+
 function renderSelectedClub() {
+  renderTraining();
   const el = $('selected-club-info');
   if (!el) return;
   updateClubSectionTitle();
@@ -1166,7 +1160,7 @@ function renderSelectedClub() {
   });
   // wire +Training buttons inside each club card
   el.querySelectorAll('.add-training-club-card-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => { e.stopPropagation(); openTrainingModal(); });
+    btn.addEventListener('click', (e) => { e.stopPropagation(); openTrainingModal(null, btn.dataset.clubId); });
   });
   showEl(el, true);
 }
@@ -1186,13 +1180,17 @@ function clearClub() {
   saveVenuesCookie();
   updateUrlConfigParam('');
   showConfigStatus('');
-  sessionStorage.removeItem(SESSION_KEY);
+  gamesRequest?.abort();
+  showLoading(false);
+  try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
   renderSelectedClub();
   renderCompactClubSelection();
   renderVenueCheckboxes();
   updateSectionVisibility();
   hideSGSuggestion();
   $('club-search-input').value = '';
+  showEl($('club-search-results'), false);
+  renderRecentClubs();
   // ensure team overview and calendar views are cleared as well
   renderTeamOverview();
   showEl($('week-view'), false);
@@ -1246,7 +1244,8 @@ function renderClubSearchResults(clubs) {
 async function doClubSearch(query) {
   const directClubId = extractClubId(query);
   if (directClubId) {
-    const directClub = { id: directClubId, name: query.trim() };
+    const slug = query.match(/\/verein\/([^/]+)\/-\/id\//)?.[1];
+    const directClub = { id: directClubId, name: slug?.replace(/-/g, ' ') || directClubId };
     if (!state.club) {
       selectClub(directClub);
     } else {
@@ -1264,6 +1263,7 @@ async function doClubSearch(query) {
   try {
     const resp = await fetch('/api/search/clubs?q=' + encodeURIComponent(query));
     const data = await resp.json();
+    if ($('club-search-input').value.trim() !== query) return;
     if (!resp.ok) {
       resultsEl.innerHTML = '<div class="search-no-results">' + escapeHtml(data.error || 'Fehler bei der Suche') + '</div>';
       return;
@@ -1287,6 +1287,10 @@ async function autoLoadGames() {
   if (!state.club || !state.club.id) return;
 
   // Restore from session if same clubs
+  gamesRequest?.abort();
+  showLoading(false);
+  showEl($('games-error'), false);
+  const { start, end } = visibleRange();
   const session = loadSession();
   const sessionClubId = session ? session.clubId : null;
   const sessionAdditionalIds = Array.isArray(session && session.additionalClubIds) ? session.additionalClubIds : [];
@@ -1294,6 +1298,7 @@ async function autoLoadGames() {
   const sameClubs =
     session &&
     sessionClubId === state.club.id &&
+    session.loadedFrom <= formatInputDate(start) && session.loadedTo >= formatInputDate(end) &&
     sessionAdditionalIds.length === currentAdditionalIds.length &&
     currentAdditionalIds.every(id => sessionAdditionalIds.includes(id)) &&
     Array.isArray(session.games) && session.games.length > 0;
@@ -1305,17 +1310,17 @@ async function autoLoadGames() {
     state.venues = deriveVenuesFromGames(state.games);
     updateVenueShortNames();
     reconcileVenueSelection();
-    renderVenueCheckboxes();
     renderTeamOverview();
     renderCurrentView();
     return;
   }
 
-  const { dateFrom, dateTo } = getDefaultDateRange();
-  await fetchGames(dateFrom, dateTo);
+  await fetchGames();
 }
 
-async function fetchGamesForClub(club, dateFrom, dateTo) {
+let gamesRequest;
+
+async function fetchGamesForClub(club, dateFrom, dateTo, signal) {
   const clubId = club && club.id ? club.id : '';
   if (!clubId) return [];
   const url =
@@ -1325,110 +1330,63 @@ async function fetchGamesForClub(club, dateFrom, dateTo) {
     '&clubName=' + encodeURIComponent(club.name || '') +
     '&clubLogoUrl=' + encodeURIComponent(club.logoUrl || '') +
     '&clubLocation=' + encodeURIComponent(club.location || '') +
-    '&matchType=1&max=100';
-  try {
-    const resp = await fetch(url);
-    if (!resp.ok) return [];
-    const data = await resp.json();
-    return sanitizeGames(data);
-  } catch (_) {
-    return [];
+    '&matchType=1';
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) throw new Error('Spielplan nicht verfügbar');
+  const data = await resp.json();
+  if (!Array.isArray(data) || data.some(g => !g?.startDate || !g.homeTeam)) {
+    throw new Error('Ungültiger Spielplan');
   }
+  return sanitizeGames(data);
 }
 
-async function fetchGames(dateFrom, dateTo) {
-  const allClubs = getAllClubs();
-  if (!allClubs.length) return;
-  showEl($('venues-loading'), true);
+async function fetchGames() {
+  const clubs = getAllClubs();
+  if (!clubs.length) return;
+  gamesRequest?.abort();
+  gamesRequest = new AbortController();
+  const { signal } = gamesRequest;
+  const { dateFrom, dateTo } = getDefaultDateRange();
+  state.loadedFrom = state.loadedTo = '';
+  state.games = [];
+  state.venues = [];
+  hideSGSuggestion();
   setTeamOverviewLoading();
-  showEl($('venues-empty'), false);
-  showEl($('venues-error'), false);
   showError('');
-    showLoading(true);
-  try {
-    const results = await Promise.all(
-      allClubs.map(club => fetchGamesForClub(club, dateFrom, dateTo))
-    );
-    const merged = dedupeGames(results.flat());
-    merged.sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
-    state.games = merged;
+  showLoading(true);
+  showEl($('games-error'), false);
+  renderCurrentView();
+  const results = await Promise.allSettled(
+    clubs.map(club => fetchGamesForClub(club, dateFrom, dateTo, signal))
+  );
+  if (signal.aborted) return;
+  const failed = clubs.filter((_, i) => results[i].status === 'rejected');
+  const games = results.flatMap(result => result.value || []);
+  state.games = dedupeGames(games).sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
+  state.venues = deriveVenuesFromGames(state.games);
+  updateVenueShortNames();
+  if (failed.length) {
+    $('games-error-text').textContent = 'Spielplan fehlt für ' + failed.map(c => c.name || c.id).join(', ') + '.';
+    showEl($('games-error'), true);
+  } else {
     state.loadedFrom = dateFrom;
     state.loadedTo = dateTo;
-    state.venues = deriveVenuesFromGames(state.games);
-    updateVenueShortNames();
     reconcileVenueSelection();
     saveSession();
-    renderVenueCheckboxes();
-    renderTeamOverview();
-    renderCurrentView();
-    await detectAndSuggestSGPartners();
-  } catch (err) {
-    showError('Netzwerkfehler: ' + err.message);
-    const errEl = $('venues-error');
-    errEl.textContent = 'Fehler beim Laden der Spielstätten.';
-    showEl(errEl, true);
-  } finally {
-    showEl($('venues-loading'), false);
-    showLoading(false);
   }
+  showLoading(false);
+  renderTeamOverview();
+  renderCurrentView();
+  if (state.games.length) detectAndSuggestSGPartners(signal);
 }
 
-async function extendDateRangeAndReload(newFrom, newTo) {
-  const allClubs = getAllClubs();
-  if (!allClubs.length) return;
-  showLoading(true);
-  try {
-    const results = await Promise.all(
-      allClubs.map(club => fetchGamesForClub(club, newFrom, newTo))
-    );
-    const newGames = dedupeGames(results.flat());
-    const existingKeys = new Set(state.games.map(getGameDedupKey));
-    const merged = dedupeGames(state.games.concat(newGames.filter(g => !existingKeys.has(getGameDedupKey(g)))));
-    merged.sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
-    state.games = merged;
-    state.loadedFrom = newFrom;
-    state.loadedTo = newTo;
-    state.venues = deriveVenuesFromGames(state.games);
-    updateVenueShortNames();
-    reconcileVenueSelection();
-    saveSession();
-    renderVenueCheckboxes();
-    renderTeamOverview();
+function showPeriod() {
+  const { start, end } = visibleRange();
+  if (state.loadedFrom && formatInputDate(start) >= state.loadedFrom && formatInputDate(end) <= state.loadedTo) {
     renderCurrentView();
-  } catch (_) {
-    // silent fail
-  } finally {
-    showLoading(false);
+  } else {
+    fetchGames();
   }
-}
-
-function checkAndExtendRange(targetDate) {
-  if (!getAllClubs().length || !state.loadedFrom || !state.loadedTo) return;
-  const rangeEnd =
-    state.view === 'week'
-      ? addDays(targetDate, 6)
-      : new Date(targetDate.getFullYear(), targetDate.getMonth() + 1, 0);
-  const loadedFrom = new Date(state.loadedFrom);
-  const loadedTo   = new Date(state.loadedTo);
-  loadedTo.setHours(23, 59, 59, 999);
-  let newFrom = state.loadedFrom;
-  let newTo   = state.loadedTo;
-  let needsReload = false;
-  if (targetDate < loadedFrom) {
-    const extended = new Date(targetDate);
-    extended.setMonth(extended.getMonth() - 1);
-    extended.setDate(1);
-    newFrom = formatInputDate(extended);
-    needsReload = true;
-  }
-  if (rangeEnd > loadedTo) {
-    const extended = new Date(rangeEnd);
-    extended.setMonth(extended.getMonth() + 2);
-    extended.setDate(0);
-    newTo = formatInputDate(extended);
-    needsReload = true;
-  }
-  if (needsReload) extendDateRangeAndReload(newFrom, newTo);
 }
 
 // ===================== Spielgemeinschaft Detection =====================
@@ -1613,7 +1571,7 @@ function detectSpielgemeinschaftPartners(games) {
   return Array.from(partnerNames);
 }
 
-async function detectAndSuggestSGPartners() {
+async function detectAndSuggestSGPartners(signal) {
   const partnerNames = detectSpielgemeinschaftPartners(state.games);
   if (!partnerNames.length) { hideSGSuggestion(); return; }
 
@@ -1623,8 +1581,9 @@ async function detectAndSuggestSGPartners() {
   const suggestions = [];
 
   for (const name of partnerNames) {
+    if (signal.aborted) return;
     try {
-      const resp = await fetch('/api/search/clubs?q=' + encodeURIComponent(name));
+      const resp = await fetch('/api/search/clubs?q=' + encodeURIComponent(name), { signal });
       if (!resp.ok) continue;
       const clubs = await resp.json();
       if (!Array.isArray(clubs)) continue;
@@ -1636,6 +1595,7 @@ async function detectAndSuggestSGPartners() {
     } catch (_) {}
   }
 
+  if (signal.aborted) return;
   if (suggestions.length > 0) {
     renderSGSuggestion(suggestions);
   } else {
@@ -1651,7 +1611,7 @@ function renderSGSuggestion(clubs) {
       (club.logoUrl ? '<img class="sg-club-logo" src="' + escapeHtml(club.logoUrl) + '" alt="" loading="lazy">' : '') +
       '<span class="sg-club-name">' + escapeHtml(club.name) + '</span>' +
       (club.location ? '<span class="sg-club-loc">' + escapeHtml(club.location) + '</span>' : '') +
-      '<button class="btn btn-sm sg-add-btn" type="button" data-club-id="' + escapeHtml(club.id) + '" title="Verein hinzufügen" aria-label="Verein hinzufügen">+</button>' +
+      '<button class="btn btn-sm sg-add-btn" type="button" data-club-id="' + escapeHtml(club.id) + '" title="Verein hinzufügen" aria-label="' + escapeHtml(club.name) + ' hinzufügen">+</button>' +
     '</div>'
   ).join('');
   el.innerHTML =
@@ -1694,9 +1654,7 @@ async function addAdditionalClub(club) {
   renderSelectedClub();
   renderCompactClubSelection();
   hideSGSuggestion();
-  const dateFrom = state.loadedFrom || getDefaultDateRange().dateFrom;
-  const dateTo   = state.loadedTo   || getDefaultDateRange().dateTo;
-  await fetchGames(dateFrom, dateTo);
+  await fetchGames();
 }
 
 async function removeSelectedClub(clubId) {
@@ -1720,9 +1678,7 @@ async function removeSelectedClub(clubId) {
   showConfigStatus('');
   renderSelectedClub();
   renderCompactClubSelection();
-  const dateFrom = state.loadedFrom || getDefaultDateRange().dateFrom;
-  const dateTo   = state.loadedTo   || getDefaultDateRange().dateTo;
-  await fetchGames(dateFrom, dateTo);
+  await fetchGames();
 }
 
 // ===================== Venue Selection =====================
@@ -1731,9 +1687,9 @@ function reconcileVenueSelection() {
   if (!state.selectedVenueIds) return;
   const validIds = new Set(state.venues.map(v => v.id));
   const filtered = state.selectedVenueIds.filter(id => validIds.has(id));
-  // If no valid IDs remain or all venues are selected, null means "show all"
-  state.selectedVenueIds =
-    filtered.length === 0 || filtered.length === state.venues.length ? null : filtered;
+  if (state.selectedVenueIds.length && !filtered.length && state.venues.length) {
+    state.selectedVenueIds = null;
+  }
   saveVenuesCookie();
 }
 
@@ -1741,22 +1697,16 @@ function applyVenueSelection(checkedIds) {
   const validIds = new Set(state.venues.map(v => v.id));
   const filtered = Array.from(new Set((checkedIds || []).filter(id => validIds.has(id))));
   state.selectedVenueIds =
-    filtered.length === 0 || filtered.length === state.venues.length ? null : filtered;
+    filtered.length === state.venues.length ? null : filtered;
   saveVenuesCookie();
   renderCurrentView();
 }
 
 function renderVenueCheckboxes() {
-  const loadingEl = $('venues-loading');
   const emptyEl   = $('venues-empty');
-  const monthCbEl = $('venues-checkboxes');
-  const errEl     = $('venues-error');
+  const cbEl = $('venues-checkboxes');
   const monthWrapEl = $('venues-selection-inline');
   const isWeekView = state.view === 'week';
-  const cbEl = monthCbEl;
-
-  showEl(loadingEl, false);
-  showEl(errEl, false);
 
   if (!state.club || !state.club.id) {
     emptyEl.textContent = 'Bitte zuerst einen Verein auswählen.';
@@ -1766,8 +1716,7 @@ function renderVenueCheckboxes() {
   }
 
   if (!state.venues.length) {
-    emptyEl.textContent = 'Keine Spielstätten gefunden.';
-    showEl(emptyEl, true);
+    showEl(emptyEl, false);
     showEl(monthWrapEl, false);
     return;
   }
@@ -1808,42 +1757,29 @@ function renderVenueCheckboxes() {
 
 // ===================== Calendar Rendering =====================
 
-function updateDatePicker() {
-  const picker = $('date-picker');
-  if (!picker) return;
-  picker.value = state.view === 'week'
-    ? formatInputDate(state.currentWeekStart)
-    : formatInputDate(state.currentMonth);
-}
-
 function renderCurrentView() {
-  if (!state.currentWeekStart) state.currentWeekStart = getMonday(new Date());
-  if (!state.currentMonth) {
-    const t = new Date();
-    state.currentMonth = new Date(t.getFullYear(), t.getMonth(), 1);
-  }
-  updateDatePicker();
+  $('date-picker').value = formatInputDate(state.selectedDate);
   renderVenueCheckboxes();
-  if (state.view === 'week') {
-    renderWeekView();
-    showEl($('week-view'), true);
-    showEl($('month-view'), false);
-  } else {
-    renderMonthView();
-    showEl($('week-view'), false);
-    showEl($('month-view'), true);
-  }
+  const week = state.view === 'week';
+  showEl($('week-view'), week && state.venues.length > 0);
+  showEl($('month-view'), !week && state.venues.length > 0);
+  if (week) renderWeekView();
+  else renderMonthView();
+  if (!state.loadedFrom) showEl($('no-games-msg'), false);
+  $('no-games-msg').textContent = state.selectedVenueIds?.length === 0
+    ? 'Keine Spielstätte ausgewählt.'
+    : 'Keine Spiele im gewählten Zeitraum gefunden.';
 }
 
 function renderWeekView() {
-  const weekStart = state.currentWeekStart;
+  const weekStart = getMonday(state.selectedDate);
   const days      = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const today     = new Date();
-  const weekEndExclusive = addDays(days[6], 1);
+  $('week-view').querySelector('.team-legend')?.remove();
 
   // Label shows "KW XX · YYYY"
   $('current-period-label').textContent =
-    'KW\u00a0' + getISOWeek(weekStart) + '\u2002' + weekStart.getFullYear();
+    'KW\u00a0' + getISOWeek(weekStart) + '\u2002' + days[3].getFullYear();
 
   const grid = $('week-grid');
   grid.innerHTML = '';
@@ -1859,26 +1795,17 @@ function renderWeekView() {
     grid.appendChild(hd);
   });
 
-  const allVenues = state.venues.slice();
+  const allVenues = state.venues;
   if (!allVenues.length) {
     showEl($('no-games-msg'), true);
     showEl($('week-view'), false);
     return;
   }
 
-  const hasWeekGames = state.games.some(game => {
-    const vid = deriveVenueId(game);
-    if (!isVenueSelected(vid)) return false;
-    const d = new Date(game.startDate);
-    return d >= weekStart && d < weekEndExclusive;
-  });
-  showEl($('no-games-msg'), !hasWeekGames);
-
   const weekGames = [];
 
   allVenues.forEach((venue, index) => {
-    const colorIndex = state.venues.findIndex(v => v.id === venue.id);
-    const vColor     = VENUE_COLORS[colorIndex % VENUE_COLORS.length];
+    const vColor = VENUE_COLORS[index % VENUE_COLORS.length];
     const venueVisible = isVenueSelected(venue.id);
 
     // Full-width venue name header spanning all 7 columns
@@ -1886,7 +1813,7 @@ function renderWeekView() {
     rowHeader.className = 'wg-venue-row-header' + (index % 2 === 0 ? ' wg-row-even' : '');
     rowHeader.innerHTML =
       '<label class="wg-venue-toggle" title="Spielstätte ein-/ausblenden">' +
-      '<input type="checkbox" class="wg-venue-checkbox" data-venue-id="' + escapeHtml(venue.id) + '"' + (isVenueSelected(venue.id) ? ' checked' : '') + '>' +
+      '<input type="checkbox" class="wg-venue-checkbox" aria-label="' + escapeHtml(venue.name) + '" data-venue-id="' + escapeHtml(venue.id) + '"' + (isVenueSelected(venue.id) ? ' checked' : '') + '>' +
       '</label>' +
       '<span class="dot" style="background:' + vColor + '"></span>' +
       '<span class="wg-venue-text" title="' + escapeHtml(venue.name) + '">' + escapeHtml(venue.name) + '</span>';
@@ -1913,7 +1840,7 @@ function renderWeekView() {
       if (!venueVisible) cell.classList.add('wg-cell-hidden');
 
       const dayGames = state.games
-        .filter(g => deriveVenueId(g) === venue.id && isSameDay(new Date(g.startDate), day))
+        .filter(g => deriveVenueId(g) === venue.id && isSameDay(gameDay(g), day))
         .sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
 
       if (!venueVisible) {
@@ -1923,7 +1850,7 @@ function renderWeekView() {
 
       dayGames.forEach(game => {
         weekGames.push(game);
-        const chip = document.createElement('div');
+        const chip = document.createElement('button');
         chip.className = 'game-chip';
         const catColor = teamCategoryColor(game);
         chip.style.background = catColor;
@@ -1931,9 +1858,9 @@ function renderWeekView() {
 
         const opponent    = getOpponent(game);
         const logoUrl     = getOpponentLogoUrl(game);
-        const result      = getGameResult(game);
+        chip.setAttribute('aria-label', chip.title);
 
-        const timeEl = document.createElement('div');
+        const timeEl = document.createElement('span');
         timeEl.className = 'chip-time';
         timeEl.textContent = game.time || '';
         chip.appendChild(timeEl);
@@ -1950,13 +1877,6 @@ function renderWeekView() {
           chip.appendChild(img);
         }
 
-        if (result) {
-          const resultEl = document.createElement('div');
-          resultEl.className = 'chip-result';
-          resultEl.textContent = result;
-          chip.appendChild(resultEl);
-        }
-
         chip.addEventListener('click', () => showGameModal(game));
         cell.appendChild(chip);
       });
@@ -1967,13 +1887,12 @@ function renderWeekView() {
 
   // Legend for team categories visible in this week
   const weekView = $('week-view');
-  const existingLegend = weekView.querySelector('.team-legend');
-  if (existingLegend) existingLegend.remove();
+  showEl($('no-games-msg'), !weekGames.length);
   renderLegend(weekGames, weekView);
 }
 
 function renderMonthView() {
-  const month    = state.currentMonth;
+  const month    = state.selectedDate;
   const year     = month.getFullYear();
   const monthIdx = month.getMonth();
 
@@ -1989,7 +1908,7 @@ function renderMonthView() {
 
   const monthGames = state.games
     .filter(g => {
-      const d = new Date(g.startDate);
+      const d = gameDay(g);
       return (
         d.getFullYear() === year &&
         d.getMonth() === monthIdx &&
@@ -2000,10 +1919,6 @@ function renderMonthView() {
 
   if (!monthGames.length) {
     showEl($('no-games-msg'), true);
-    const emptyMonth = document.createElement('div');
-    emptyMonth.className = 'empty-msg';
-    emptyMonth.textContent = 'Im gewählten Monat gibt es keine Termine auf den ausgewählten Spielstätten.';
-    listEl.appendChild(emptyMonth);
     return;
   }
 
@@ -2014,7 +1929,7 @@ function renderMonthView() {
 
   const byDay = new Map();
   monthGames.forEach(game => {
-    const key = fmtFull(new Date(game.startDate));
+    const key = fmtFull(gameDay(game));
     if (!byDay.has(key)) byDay.set(key, []);
     byDay.get(key).push(game);
   });
@@ -2033,7 +1948,7 @@ function renderMonthView() {
       const opponent = getOpponent(game);
       const logoUrl  = getOpponentLogoUrl(game);
       const category = deriveTeamCategory(game);
-      const item     = document.createElement('div');
+      const item     = document.createElement('button');
       item.className = 'game-list-item game-list-item--lean';
       item.style.borderLeft = '4px solid ' + catColor;
       item.style.cursor = 'pointer';
@@ -2094,11 +2009,10 @@ function showGameModal(game) {
   const category = deriveTeamCategory(game);
   const catColor = TEAM_CATEGORY_COLORS[category] || TEAM_CATEGORY_COLORS['Sonstige'];
 
-  const overlay = document.createElement('div');
+  const overlay = document.createElement('dialog');
   overlay.id = 'game-modal-overlay';
   overlay.className = 'game-modal-overlay';
-  overlay.setAttribute('role', 'dialog');
-  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', game.homeTeam + ' gegen ' + game.guestTeam);
 
   overlay.innerHTML =
     '<div class="game-modal">' +
@@ -2119,7 +2033,7 @@ function showGameModal(game) {
           '</span>' +
         '</div>' +
         '<div class="game-modal-meta">' +
-          '<div class="game-modal-meta-row">\uD83D\uDCC5\u2002' + escapeHtml(fmtFull(new Date(game.startDate))) + '</div>' +
+          '<div class="game-modal-meta-row">\uD83D\uDCC5\u2002' + escapeHtml(fmtFull(gameDay(game))) + '</div>' +
           '<div class="game-modal-meta-row">\uD83D\uDD50\u2002' + escapeHtml(game.time || '--:--') + ' Uhr</div>' +
           (game.competition ? '<div class="game-modal-meta-row">\uD83C\uDFC6\u2002' + escapeHtml(game.competition) + '</div>' : '') +
           (game.venueName ? '<div class="game-modal-meta-row">\uD83D\uDCCD\u2002' + escapeHtml(game.venueName) + '</div>' : '') +
@@ -2129,19 +2043,12 @@ function showGameModal(game) {
     '</div>';
 
   overlay.addEventListener('click', e => {
-    if (e.target === overlay) overlay.remove();
+    if (e.target === overlay) overlay.close();
   });
-  overlay.querySelector('.game-modal-close').addEventListener('click', () => overlay.remove());
-
-  const escHandler = e => {
-    if (e.key === 'Escape') {
-      overlay.remove();
-      document.removeEventListener('keydown', escHandler);
-    }
-  };
-  document.addEventListener('keydown', escHandler);
-
+  overlay.querySelector('.game-modal-close').addEventListener('click', () => overlay.close());
+  overlay.addEventListener('close', () => overlay.remove(), { once: true });
   document.body.appendChild(overlay);
+  overlay.showModal();
 }
 
 // ===================== View Switching & Navigation =====================
@@ -2151,49 +2058,36 @@ function switchView(view) {
   saveViewCookie();
   $('view-week-btn').classList.toggle('btn-active', view === 'week');
   $('view-month-btn').classList.toggle('btn-active', view === 'month');
-  renderCurrentView();
+  showPeriod();
 }
 
-function navigatePrev() {
-  if (state.view === 'week') {
-    state.currentWeekStart = addDays(state.currentWeekStart, -7);
-    checkAndExtendRange(state.currentWeekStart);
-  } else {
-    const m = state.currentMonth;
-    state.currentMonth = new Date(m.getFullYear(), m.getMonth() - 1, 1);
-    checkAndExtendRange(state.currentMonth);
-  }
-  renderCurrentView();
-}
-
-function navigateNext() {
-  if (state.view === 'week') {
-    state.currentWeekStart = addDays(state.currentWeekStart, 7);
-    checkAndExtendRange(state.currentWeekStart);
-  } else {
-    const m = state.currentMonth;
-    state.currentMonth = new Date(m.getFullYear(), m.getMonth() + 1, 1);
-    checkAndExtendRange(state.currentMonth);
-  }
-  renderCurrentView();
+function navigatePeriod(direction) {
+  const date = state.view === 'week'
+    ? addDays(state.selectedDate, direction * 7)
+    : new Date(state.selectedDate.getFullYear(), state.selectedDate.getMonth() + direction, 1);
+  goToDate(formatInputDate(date));
 }
 
 function goToDate(dateStr) {
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return;
-  if (state.view === 'week') {
-    state.currentWeekStart = getMonday(d);
-    checkAndExtendRange(state.currentWeekStart);
-  } else {
-    state.currentMonth = new Date(d.getFullYear(), d.getMonth(), 1);
-    checkAndExtendRange(state.currentMonth);
-  }
-  renderCurrentView();
+  const d = new Date(dateStr + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return;
+  state.selectedDate = d;
+  showPeriod();
 }
 
 // ===================== Event Binding =====================
 
 function bindEvents() {
+  document.addEventListener('error', event => {
+    const img = event.target;
+    if (img instanceof HTMLImageElement && img.closest('main, dialog')) img.hidden = true;
+  }, true);
+  $('club-search-input').addEventListener('input', () => showEl($('club-search-results'), false));
+  $('training-modal-submit').addEventListener('click', submitTrainingModal);
+  $('training-modal-close').addEventListener('click', () => $('training-modal').close());
+  $('training-modal-cancel').addEventListener('click', () => $('training-modal').close());
+  $('retry-games').addEventListener('click', () => fetchGames());
+
   const saveConfigBtn = $('save-club-config-btn');
   if (saveConfigBtn) saveConfigBtn.addEventListener('click', saveCurrentConfig);
   const loadConfigBtn = $('load-club-config-btn');
@@ -2260,8 +2154,8 @@ function bindEvents() {
 
   $('view-week-btn').addEventListener('click', () => switchView('week'));
   $('view-month-btn').addEventListener('click', () => switchView('month'));
-  $('prev-period-btn').addEventListener('click', navigatePrev);
-  $('next-period-btn').addEventListener('click', navigateNext);
+  $('prev-period-btn').addEventListener('click', () => navigatePeriod(-1));
+  $('next-period-btn').addEventListener('click', () => navigatePeriod(1));
 
   const picker = $('date-picker');
   if (picker) {
@@ -2290,13 +2184,12 @@ function bindEvents() {
 // ===================== Init =====================
 
 async function init() {
-  await loadAppMeta();
+  loadAppMeta();
+  fetch('/api/snapshot').then(response => response.ok ? response.json() : null)
+    .then(snapshot => { trainingSnapshot = snapshot; renderTraining(); })
+    .catch(() => showEl($('training-overview'), false));
   loadFromCookies();
   $('club-search-input').value = '';
-  const today = new Date();
-  state.currentWeekStart = getMonday(today);
-  state.currentMonth     = new Date(today.getFullYear(), today.getMonth(), 1);
-
   const requestedConfigId = sanitizeConfigId(new URLSearchParams(window.location.search).get(URL_CONFIG_PARAM) || '');
   let loadedViaClubParam = false;
   if (requestedConfigId) {
@@ -2308,7 +2201,7 @@ async function init() {
 
   const params = new URLSearchParams(window.location.search);
   const requestedClubId = String(params.get('clubId') || '').trim();
-  if (!requestedConfigId && requestedClubId && !state.club) {
+  if (!requestedConfigId && requestedClubId) {
     const presetClub = {
       id: requestedClubId,
       name: String(params.get('clubName') || requestedClubId).trim(),

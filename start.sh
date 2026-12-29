@@ -1,43 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-"
-echo "Starting Platzbelegung Scraper"
+cd "$(dirname "$0")"
+root="$(pwd -P)"
+mkdir -p "$root/data"
+pidfile="$root/data/server.pid"
+logfile="$root/data/server.log"
+router="$root/backend.php"
 
-# Directories and PID file
-LOGDIR="../logs"
-RUNDIR="../run"
-PIDFILE="$RUNDIR/npm.pid"
-
-mkdir -p "$LOGDIR" "$RUNDIR"
-
-# If a PID file exists, try to kill the running process before rebuilding
-if [ -s "$PIDFILE" ]; then
-	oldpid=$(cat "$PIDFILE" 2>/dev/null || true)
-	if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
-		echo "Killing existing process $oldpid"
-		kill "$oldpid" || true
-		# give it a moment to exit
-		sleep 1
-		# try a stronger kill if still running
-		if kill -0 "$oldpid" 2>/dev/null; then
-			kill -9 "$oldpid" || true
-		fi
-	fi
-	rm -f "$PIDFILE"
+# Eine wiederverwendete PID darf keinen fremden Prozess beenden.
+if [[ -s "$pidfile" ]]; then
+  oldpid="$(cat "$pidfile")"
+  if [[ "$oldpid" =~ ^[1-9][0-9]*$ ]] && [[ "$(ps -p "$oldpid" -o command= || true)" == *" -S 0.0.0.0:3210 $router" ]]; then
+    kill "$oldpid"
+    sleep 1
+  fi
 fi
 
-npm install
-
-# Start the app and record its PID so it can be stopped next run
-nohup sh -c "exec env npm start" > "$LOGDIR/npm_log.log" 2>&1 < /dev/null &
-echo $! > "$PIDFILE"
-
-echo "."
+nohup php -S 0.0.0.0:3210 "$router" > "$logfile" 2>&1 < /dev/null &
+pid=$!
 sleep 1
-echo "."
-sleep 1
-echo "."
-sleep 1
-cat "$LOGDIR/npm_log.log"
-echo "-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-=-=-=--=-=-=-"
+if ! kill -0 "$pid" 2>/dev/null; then
+  cat "$logfile" >&2
+  exit 1
+fi
+echo "$pid" > "$pidfile"
+echo "Platzbelegung läuft auf http://localhost:3210 (PID $pid)"

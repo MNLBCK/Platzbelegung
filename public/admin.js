@@ -158,9 +158,9 @@
       return;
     }
     try {
-      const resp = await fetch('/api/admin/shared-config?id=' + encodeURIComponent(cfg.id) + '&password=' + encodeURIComponent(password), {
+      const resp = await fetch('/api/admin/shared-config?id=' + encodeURIComponent(cfg.id), {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'X-Admin-Password': encodeURIComponent(password), 'Content-Type': 'application/json' },
         body: JSON.stringify({ newId: clean }),
       });
       const data = await resp.json().catch(() => ({}));
@@ -184,8 +184,9 @@
       return;
     }
     try {
-      const resp = await fetch('/api/admin/shared-config?id=' + encodeURIComponent(cfg.id) + '&password=' + encodeURIComponent(password), {
+      const resp = await fetch('/api/admin/shared-config?id=' + encodeURIComponent(cfg.id), {
         method: 'DELETE',
+        headers: { 'X-Admin-Password': encodeURIComponent(password) },
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -206,10 +207,10 @@
     }
     setError('');
 
-    const url = '/api/admin/dashboard?password=' + encodeURIComponent(password);
+    const url = '/api/admin/dashboard';
     let response;
     try {
-      response = await fetch(url, { headers: { Accept: 'application/json' } });
+      response = await fetch(url, { headers: { 'X-Admin-Password': encodeURIComponent(password) } });
     } catch (e) {
       setError('Netzwerkfehler beim Laden der Admin-Daten.');
       return;

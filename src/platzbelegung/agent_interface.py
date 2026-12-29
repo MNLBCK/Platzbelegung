@@ -13,9 +13,12 @@ import json
 import os
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 from getpass import getuser
 from typing import Any
+from uuid import uuid4
+
+from platzbelegung.storage import write_json
 
 ROOT = os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 DATA_DIR = os.path.join(ROOT, "data")
@@ -34,12 +37,7 @@ def ensure_dirs() -> None:
 
 
 def timestamp() -> str:
-    return datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-
-
-def write_json(path: str, data: Any) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def read_json(path: str) -> Any:
@@ -67,9 +65,12 @@ def submit(args: argparse.Namespace) -> int:
             "note": args.note,
         }
 
+    if not isinstance(body, dict):
+        print("Anfrage muss ein JSON-Objekt sein.")
+        return 2
     meta = {
-        "id": f"req-{timestamp()}",
-        "submitted_at": datetime.utcnow().isoformat() + "Z",
+        "id": f"req-{timestamp()}-{uuid4().hex[:12]}",
+        "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "submitter": body.get("submitter", getuser()),
         "body": body,
     }
@@ -139,7 +140,7 @@ def review(args: argparse.Namespace) -> int:
     payload = read_json(path)
     result = review_request(payload)
     payload.setdefault("reviews", []).append({
-        "reviewed_at": datetime.utcnow().isoformat() + "Z",
+        "reviewed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "reviewer": args.reviewer or getuser(),
         "result": result,
     })
@@ -167,19 +168,21 @@ def approve(args: argparse.Namespace) -> int:
     body = payload.get("body", {})
     source = body.get("source_url") or _find_url_in_text(body.get("text", "") or "")
     entry = {
-        "club_name": body.get("club_name") or payload.get("submitter") or "",
+        "club_name": body.get("club_name") or "",
         "team": body.get("team") or "",
         "source_url": source or "",
-        "added_at": datetime.utcnow().isoformat() + "Z",
+        "added_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "added_by": args.approver or getuser(),
     }
 
     # append to training_sources.json
-    sources = []
     try:
         sources = read_json(TRAINING_SOURCES)
-    except Exception:
-        sources = []
+        if not isinstance(sources, list):
+            raise ValueError("Liste erwartet")
+    except (OSError, ValueError) as exc:
+        print("Trainingsquellen konnten nicht gelesen werden:", exc)
+        return 2
     sources.append(entry)
     write_json(TRAINING_SOURCES, sources)
 
@@ -198,7 +201,7 @@ def reject(args: argparse.Namespace) -> int:
         return 2
     payload = read_json(path)
     payload.setdefault("reviews", []).append({
-        "reviewed_at": datetime.utcnow().isoformat() + "Z",
+        "reviewed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "reviewer": args.reviewer or getuser(),
         "result": {"decision": "rejected", "note": args.reason or "Keine Angabe"},
     })
@@ -247,6 +250,12 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "func"):
         p.print_help()
         return 1
+    if hasattr(args, "request_file") and (
+        os.path.basename(args.request_file) != args.request_file
+        or not args.request_file.endswith(".json")
+        or os.path.islink(os.path.join(PENDING_DIR, args.request_file))
+    ):
+        p.error("Dateiname einer offenen JSON-Anfrage erforderlich.")
     return args.func(args)
 
 

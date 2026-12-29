@@ -51,7 +51,7 @@ def render_html(
         Pfad der erstellten HTML-Datei.
     """
     try:
-        from jinja2 import Environment, FileSystemLoader, select_autoescape
+        from jinja2 import Environment, FileSystemLoader
     except ImportError as exc:
         raise ImportError(
             "Jinja2 ist nicht installiert. Bitte 'pip install jinja2' ausführen."
@@ -60,7 +60,7 @@ def render_html(
     tmpl_path = Path(template_path or _TEMPLATE_PATH)
     env = Environment(
         loader=FileSystemLoader(str(tmpl_path.parent)),
-        autoescape=select_autoescape(["html", "xml"]),
+        autoescape=True,
     )
 
     by_venue = group_by_venue(slots)

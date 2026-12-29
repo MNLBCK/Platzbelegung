@@ -1,21 +1,39 @@
 club:
   id: 00ES8GNAVO00000PVV0AG08LVUPGND5I
   name: SKV Hochberg
-season: "2526"
+season: "2627"
 venues: []
 # Vereine, deren Webseiten nach Trainingszeiten durchsucht werden sollen.
 # Jeder Eintrag benötigt einen Namen, eine URL (training_url) und optional
 # den Platz-/Hallennamen (venue_name), dem das Training zugeordnet wird.
 clubs:
   - name: SKV Hochberg
-    training_url: https://www.skv-hochberg.de/fußball/
-    venue_name: Sportplatz SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/1-mannschaft/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/2-mannschaft/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/c-junioren/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/d-junioren/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/e-junioren/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/f-junioren/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
+  - name: SKV Hochberg
+    training_url: https://www.skv-hochberg.de/fußball/bambinis/
+    venue_name: SKV Hochberg (Platz nicht angegeben)
   - name: SGV Hochdorf
-    training_url: https://www.sgv-hochdorf.de/training
-    venue_name: Sportplatz SGV Hochdorf
+    training_url: https://www.sgv-hochdorf.de/news/fussball/fussball/
+    venue_name: Hochberg (Sommer) / Hochdorf (Winter)
   - name: VfB Neckarrems
-    training_url: https://www.vfb-neckarrems.de/training
-    venue_name: Sportplatz VfB Neckarrems
+    training_url: https://www.vfb-neckarrems.de/fussball-aktive.html
+    venue_name: Kunstrasen Hummelberg
 date_range:
   mode: auto
 scraper:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from platzbelegung.models import ScrapedGame, TrainingSession
 
@@ -20,11 +21,27 @@ def _ensure_dir(path: str | Path) -> Path:
     return p
 
 
+def write_json(path: str | Path, data: object) -> None:
+    """Erst vollständig schreiben, dann für Leser sichtbar machen."""
+    target = Path(path)
+    f = NamedTemporaryFile("w", dir=target.parent, encoding="utf-8", delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        if target.exists():
+            tmp.chmod(target.stat().st_mode & 0o777)
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def save_snapshot(
     games: list[ScrapedGame],
     config_meta: dict,
     snapshots_dir: str = "data/snapshots",
     training_sessions: list[TrainingSession] | None = None,
+    data_dir: str | Path | None = None,
 ) -> Path:
     """Speichert einen JSON-Snapshot mit Zeitstempel.
 
@@ -36,6 +53,7 @@ def save_snapshot(
         games: Liste der gescrapten Spiele.
         config_meta: Metadaten zur Konfiguration (wird in den Snapshot aufgenommen).
         snapshots_dir: Verzeichnis für Zeitstempel-Snapshots.
+        data_dir: Ziel für latest.json, standardmäßig über snapshots_dir.
         training_sessions: Optional – Liste der gescrapten Trainingseinheiten.
 
     Returns:
@@ -54,16 +72,9 @@ def save_snapshot(
     }
 
     snap_path = Path(snapshots_dir) / f"{filename_ts}.json"
-    with open(snap_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-
-    # Aktuellsten Snapshot in data_dir/latest.json ablegen
-    data_dir = Path(snapshots_dir).parent
-    _ensure_dir(data_dir)
-    latest_path = data_dir / "latest.json"
-    with open(latest_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-
+    write_json(snap_path, payload)
+    latest_dir = _ensure_dir(data_dir if data_dir is not None else snap_path.parent.parent)
+    write_json(latest_dir / "latest.json", payload)
     return snap_path
 
 

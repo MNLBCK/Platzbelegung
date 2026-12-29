@@ -204,7 +204,7 @@
               {% if slot.is_training %}
                 <span class="training-badge">Training</span>
                 <strong>{{ slot.team_name }}</strong>
-                {% if slot.source_url %}
+                {% if slot.source_url and slot.source_url.lower().startswith(('https://', 'http://')) %}
                   <a class="source-link" href="{{ slot.source_url }}" target="_blank" rel="noopener" title="Quelle: {{ slot.source_url }}">↗</a>
                 {% endif %}
               {% else %}

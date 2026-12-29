@@ -60,6 +60,7 @@ def _cmd_scrape(args: argparse.Namespace, app_cfg, console: Console) -> int:
     try:
         all_games = scraper.scrape_club_matchplan(
             club_id=app_cfg.club_id,
+            date_range=app_cfg.date_range,
         )
         console.print(f"  → {len(all_games)} Spiel(e) vom Verein gefunden")
 
@@ -140,6 +141,7 @@ def _cmd_scrape(args: argparse.Namespace, app_cfg, console: Console) -> int:
         all_games,
         config_meta,
         snapshots_dir=app_cfg.output.snapshots_dir,
+        data_dir=app_cfg.output.data_dir,
         training_sessions=all_training,
     )
     console.print()
@@ -155,11 +157,11 @@ def _cmd_scrape(args: argparse.Namespace, app_cfg, console: Console) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: html
+# Ausgabe aus demselben Snapshot
 # ---------------------------------------------------------------------------
 
-def _cmd_html(args: argparse.Namespace, app_cfg, console: Console) -> int:
-    """Generiert eine statische HTML-Datei aus dem letzten Snapshot."""
+def _cmd_display(args: argparse.Namespace, app_cfg, console: Console) -> int:
+    from platzbelegung.display import display_occupancy
     from platzbelegung.parser import scraped_games_to_occupancy, training_sessions_to_occupancy
     from platzbelegung.render_html import render_html
     from platzbelegung.storage import (
@@ -188,69 +190,29 @@ def _cmd_html(args: argparse.Namespace, app_cfg, console: Console) -> int:
     # Trainingszeiten expandieren
     training_sessions = training_sessions_from_snapshot(snapshot)
     if training_sessions:
-        date_start, date_end = get_date_range()
-        training_slots = training_sessions_to_occupancy(
-            training_sessions, date_start, date_end
-        )
-        slots = slots + training_slots
-
-    output_path = Path(args.output or app_cfg.output.html_file)
-    render_html(
-        slots,
-        output_path=output_path,
-        generated_at=snapshot.get("generated_at", ""),
-    )
-
-    console.print(
-        f"[bold green]✓[/bold green] HTML-Datei erstellt: [dim]{output_path}[/dim]"
-    )
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: show
-# ---------------------------------------------------------------------------
-
-def _cmd_show(_args: argparse.Namespace, app_cfg, console: Console) -> int:
-    """Zeigt die Platzbelegung aus dem letzten Snapshot im Terminal an."""
-    from platzbelegung.display import display_occupancy
-    from platzbelegung.parser import scraped_games_to_occupancy, training_sessions_to_occupancy
-    from platzbelegung.storage import (
-        games_from_snapshot,
-        load_latest_snapshot,
-        training_sessions_from_snapshot,
-    )
-    from platzbelegung.config import get_date_range
-
-    snapshot = load_latest_snapshot(app_cfg.output.data_dir)
-    if snapshot is None:
-        console.print(
-            "[red]Kein Snapshot gefunden.[/red] "
-            "Bitte zuerst [bold]platzbelegung scrape[/bold] ausführen."
-        )
-        return 1
-
-    games = games_from_snapshot(snapshot)
-    slots = scraped_games_to_occupancy(
-        games,
-        preparation_buffer_minutes=app_cfg.scraper.preparation_buffer_minutes,
-        default_duration_minutes=app_cfg.scraper.default_game_duration_minutes,
-        game_durations=app_cfg.scraper.game_durations,
-    )
-
-    # Trainingszeiten expandieren
-    training_sessions = training_sessions_from_snapshot(snapshot)
-    if training_sessions:
-        date_start, date_end = get_date_range()
+        date_start, date_end = get_date_range(app_cfg.date_range)
         training_slots = training_sessions_to_occupancy(
             training_sessions, date_start, date_end
         )
         slots = slots + training_slots
 
     generated_at = snapshot.get("generated_at", "")
-    console.print(f"[bold]Platzbelegung[/bold]  [dim]Stand: {generated_at}[/dim]")
-    console.print()
-    display_occupancy(slots, console=console)
+    if args.command == "show":
+        console.print(f"[bold]Platzbelegung[/bold]  [dim]Stand: {generated_at}[/dim]")
+        console.print()
+        display_occupancy(slots, console=console)
+        return 0
+
+    output_path = Path(args.output or app_cfg.output.html_file)
+    render_html(
+        slots,
+        output_path=output_path,
+        generated_at=generated_at,
+    )
+
+    console.print(
+        f"[bold green]✓[/bold green] HTML-Datei erstellt: [dim]{output_path}[/dim]"
+    )
     return 0
 
 
@@ -308,15 +270,15 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger().setLevel(logging.DEBUG)
 
     console = Console()
-    app_cfg = load_config()
-
-    command = args.command
-    if command == "scrape":
-        return _cmd_scrape(args, app_cfg, console)
-    if command == "html":
-        return _cmd_html(args, app_cfg, console)
-    if command == "show":
-        return _cmd_show(args, app_cfg, console)
+    try:
+        app_cfg = load_config()
+        if args.command == "scrape":
+            return _cmd_scrape(args, app_cfg, console)
+        if args.command in {"html", "show"}:
+            return _cmd_display(args, app_cfg, console)
+    except (OSError, ValueError) as exc:
+        console.print(f"Fehler: {exc}", style="red", markup=False)
+        return 1
 
     # Kein Subcommand: Hilfe anzeigen
     _build_parser().print_help()

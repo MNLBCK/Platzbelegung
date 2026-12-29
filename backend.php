@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
-const FUSSBALL_DE_BASE = 'https://www.fussball.de';
+define('PLATZBELEGUNG_WEB', true);
+require_once __DIR__ . '/src/platzbelegung/parse_matchplan.php';
+
 const DATA_DIR = __DIR__ . '/data';
 const LATEST_SNAPSHOT = DATA_DIR . '/latest.json';
 const CONFIG_FILE = __DIR__ . '/config.yaml';
@@ -29,31 +31,6 @@ function jsonResponse($data, int $status = 200): void
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 }
 
-function normalizeText(?string $value): string
-{
-    $value = $value ?? '';
-    $value = str_replace("\u{200b}", '', $value);
-    $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
-    return trim($value);
-}
-
-function toAbsoluteUrl(string $url): string
-{
-    if ($url === '') return '';
-    if (str_starts_with($url, 'http')) return $url;
-    if (str_starts_with($url, '//')) return "https:$url";
-    if (str_starts_with($url, '/')) return FUSSBALL_DE_BASE . $url;
-    return $url;
-}
-
-function slugifyVenue(string $value): string
-{
-    $value = strtolower(normalizeText($value));
-    $value = preg_replace('/[^a-z0-9]+/i', '-', $value) ?? $value;
-    $value = trim($value, '-');
-    return $value !== '' ? $value : 'unbekannte-spielstaette';
-}
-
 function loadLatestSnapshot(): ?array
 {
     if (!is_file(LATEST_SNAPSHOT)) return null;
@@ -63,10 +40,16 @@ function loadLatestSnapshot(): ?array
     return is_array($data) ? $data : null;
 }
 
+function pythonCommand(): string
+{
+    $python = __DIR__ . '/.venv/bin/python';
+    return is_executable($python) ? escapeshellarg($python) : 'python3';
+}
+
 function loadConfig(): ?array
 {
-    if (!is_file(CONFIG_FILE)) return null;
-    $cmd = 'python3 -c ' . escapeshellarg('import yaml, json, sys; print(json.dumps(yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}))') . ' ' . escapeshellarg(CONFIG_FILE);
+    if (!is_file(CONFIG_FILE) || !function_exists('shell_exec')) return null;
+    $cmd = pythonCommand() . ' -c ' . escapeshellarg('import yaml, json, sys; print(json.dumps(yaml.safe_load(open(sys.argv[1], encoding="utf-8")), default=str))') . ' ' . escapeshellarg(CONFIG_FILE);
     $out = shell_exec($cmd);
     if ($out === null) return null;
     $parsed = json_decode($out, true);
@@ -109,6 +92,7 @@ function loadBuildMeta(): array
 
 function runGitCommand(array $args): string
 {
+    if (!function_exists('shell_exec')) return '';
     $cmd = 'git -C ' . escapeshellarg(__DIR__);
     foreach ($args as $arg) {
         $cmd .= ' ' . escapeshellarg((string)$arg);
@@ -258,36 +242,33 @@ function ensureStatsPasswordAuthorized(string $providedPassword): ?array
     return null;
 }
 
-function loadUsageStats(): array
+function lockStore(string $file)
 {
-    if (!is_file(USAGE_STATS_FILE)) {
-        return ['updatedAt' => null, 'clubs' => []];
-    }
-    $raw = file_get_contents(USAGE_STATS_FILE);
-    if ($raw === false) {
-        return ['updatedAt' => null, 'clubs' => []];
-    }
-    $parsed = json_decode($raw, true);
-    if (!is_array($parsed)) {
-        return ['updatedAt' => null, 'clubs' => []];
-    }
-    $clubs = $parsed['clubs'] ?? [];
-    if (!is_array($clubs)) {
-        $clubs = [];
-    }
-    return ['updatedAt' => $parsed['updatedAt'] ?? null, 'clubs' => $clubs];
+    if (!is_dir(DATA_DIR) && !@mkdir(DATA_DIR, 0775, true) && !is_dir(DATA_DIR)) return false;
+    $lock = @fopen($file . '.lock', 'c');
+    return $lock && flock($lock, LOCK_EX) ? $lock : false;
 }
 
-function saveUsageStats(array $stats): bool
+function readStore(string $file, string $key): array
 {
-    if (!is_dir(DATA_DIR) && !mkdir(DATA_DIR, 0775, true) && !is_dir(DATA_DIR)) {
-        return false;
+    if (!is_file($file)) return ['updatedAt' => null, $key => []];
+    $store = json_decode((string)file_get_contents($file), true);
+    if (!is_array($store[$key] ?? null)) {
+        throw new RuntimeException('Ungültige Datendatei: ' . basename($file));
     }
-    $json = json_encode($stats, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    if ($json === false) {
-        return false;
-    }
-    return file_put_contents(USAGE_STATS_FILE, $json . PHP_EOL, LOCK_EX) !== false;
+    return $store;
+}
+
+function writeStore(string $file, array $store): bool
+{
+    $store['updatedAt'] = gmdate(DATE_ATOM);
+    $json = json_encode($store, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) return false;
+    $tmp = tempnam(dirname($file), '.store-');
+    if ($tmp === false) return false;
+    if (file_put_contents($tmp, $json) === strlen($json) && rename($tmp, $file)) return true;
+    @unlink($tmp);
+    return false;
 }
 
 function sanitizeSharedConfigId(string $value): string
@@ -312,84 +293,23 @@ function generateSharedConfigId(array $existing): string
     return strtoupper(substr(bin2hex(random_bytes(4)), 0, 8));
 }
 
-function loadSharedConfigsStore(): array
+function normalizeSharedClub(array $club): array
 {
-    if (!is_file(SHARED_CONFIGS_FILE)) {
-        return ['updatedAt' => null, 'configs' => []];
+    $id = $club['id'];
+    $entry = ['id' => $id];
+    foreach (['name', 'location'] as $field) {
+        $value = normalizeText($club[$field] ?? '');
+        if ($value !== '') $entry[$field] = $value;
     }
-    $raw = file_get_contents(SHARED_CONFIGS_FILE);
-    if ($raw === false) {
-        return ['updatedAt' => null, 'configs' => []];
-    }
-    $parsed = json_decode($raw, true);
-    if (!is_array($parsed)) {
-        return ['updatedAt' => null, 'configs' => []];
-    }
-    $configs = is_array($parsed['configs'] ?? null) ? $parsed['configs'] : [];
-    return ['updatedAt' => $parsed['updatedAt'] ?? null, 'configs' => $configs];
-}
-
-function saveSharedConfigsStore(array $store): bool
-{
-    if (!is_dir(DATA_DIR) && !mkdir(DATA_DIR, 0775, true) && !is_dir(DATA_DIR)) {
-        return false;
-    }
-    $store['updatedAt'] = gmdate(DATE_ATOM);
-    $json = json_encode($store, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    if ($json === false) {
-        return false;
-    }
-    return file_put_contents(SHARED_CONFIGS_FILE, $json . PHP_EOL, LOCK_EX) !== false;
-}
-
-function normalizeSharedConfigPayload(array $payload): array
-{
-    $club = is_array($payload['club'] ?? null) ? $payload['club'] : [];
-    $clubId = trim((string)($club['id'] ?? ''));
-    $outClub = ['id' => $clubId];
-    $clubName = normalizeText((string)($club['name'] ?? ''));
-    if ($clubName !== '') {
-        $outClub['name'] = $clubName;
-    }
-    $clubLogoUrl = trim((string)($club['logoUrl'] ?? $club['logo'] ?? ''));
-    if ($clubLogoUrl === '' && $clubId !== '') {
-        $clubLogoUrl = '/export.media/-/action/getLogo/format/7/id/' . rawurlencode($clubId);
-    }
-    if ($clubLogoUrl !== '') {
-        $outClub['logoUrl'] = toAbsoluteUrl($clubLogoUrl);
-    }
-    $clubLocation = normalizeText((string)($club['location'] ?? ''));
-    if ($clubLocation !== '') {
-        $outClub['location'] = $clubLocation;
-    }
-
-    $additionalClubs = [];
-    foreach (($payload['additionalClubs'] ?? []) as $item) {
-        if (!is_array($item)) continue;
-        $id = trim((string)($item['id'] ?? ''));
-        if ($id === '') continue;
-        $entry = ['id' => $id];
-        $name = normalizeText((string)($item['name'] ?? ''));
-        if ($name !== '') $entry['name'] = $name;
-        $logoUrl = trim((string)($item['logoUrl'] ?? $item['logo'] ?? ''));
-        if ($logoUrl === '' && $id !== '') {
-            $logoUrl = '/export.media/-/action/getLogo/format/7/id/' . rawurlencode($id);
-        }
-        if ($logoUrl !== '') $entry['logoUrl'] = toAbsoluteUrl($logoUrl);
-        $location = normalizeText((string)($item['location'] ?? ''));
-        if ($location !== '') $entry['location'] = $location;
-        $additionalClubs[] = $entry;
-    }
-
-    return [
-        'club' => $outClub,
-        'additionalClubs' => $additionalClubs,
-    ];
+    $logo = toAbsoluteUrl(trim($club['logoUrl'] ?? $club['logo'] ?? ''));
+    $entry['logoUrl'] = str_starts_with($logo, FUSSBALL_DE_BASE . '/')
+        ? $logo : FUSSBALL_DE_BASE . '/export.media/-/action/getLogo/format/7/id/' . rawurlencode($id);
+    return $entry;
 }
 
 function listSharedConfigsForAdmin(): array
 {
-    $store = loadSharedConfigsStore();
+    $store = readStore(SHARED_CONFIGS_FILE, 'configs');
     $rows = [];
     foreach (($store['configs'] ?? []) as $id => $config) {
         if (!is_array($config)) continue;
@@ -416,7 +336,14 @@ function recordClubParse(string $clubId, string $clubName = '', string $clubLogo
         return;
     }
 
-    $stats = loadUsageStats();
+    $lock = lockStore(USAGE_STATS_FILE);
+    if (!$lock) return;
+    try {
+        $stats = readStore(USAGE_STATS_FILE, 'clubs');
+    } catch (RuntimeException $e) {
+        error_log($e->getMessage());
+        return;
+    }
     $clubs = $stats['clubs'] ?? [];
     $entry = is_array($clubs[$clubId] ?? null) ? $clubs[$clubId] : [];
 
@@ -436,8 +363,7 @@ function recordClubParse(string $clubId, string $clubName = '', string $clubLogo
 
     $clubs[$clubId] = $entry;
     $stats['clubs'] = $clubs;
-    $stats['updatedAt'] = gmdate(DATE_ATOM);
-    saveUsageStats($stats);
+    if (!writeStore(USAGE_STATS_FILE, $stats)) error_log('Statistik konnte nicht gespeichert werden.');
 }
 
 function loadTrainingAdminStats(): array
@@ -485,7 +411,7 @@ function loadTrainingCountsByClub(): array
                 if ($raw === false) continue;
                 $entry = json_decode($raw, true);
                 if (!is_array($entry)) continue;
-                $add((string)($entry['club_name'] ?? ''), 'requested');
+                $add((string)($entry['body']['club_name'] ?? $entry['club_name'] ?? ''), 'requested');
             }
         }
     }
@@ -551,344 +477,35 @@ function buildStatsResponse(array $stats): array
 
 function saveConfig(array $config): bool
 {
+    if (!function_exists('exec')) return false;
     $json = json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if ($json === false) return false;
     $python = <<<'PY'
-import json, sys, yaml
-config = json.loads(sys.argv[1])
-with open(sys.argv[2], 'w', encoding='utf-8') as f:
-    yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
+import json, os, sys, tempfile, yaml
+path = sys.argv[2]
+with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(path), encoding='utf-8', delete=False) as f:
+    yaml.safe_dump(json.loads(sys.argv[1]), f, allow_unicode=True, sort_keys=False)
+os.chmod(f.name, os.stat(path).st_mode)
+os.replace(f.name, path)
 PY;
-    $cmd = 'python3 -c ' . escapeshellarg($python) . ' ' . escapeshellarg($json) . ' ' . escapeshellarg(CONFIG_FILE);
+    $cmd = pythonCommand() . ' -c ' . escapeshellarg($python) . ' ' . escapeshellarg($json) . ' ' . escapeshellarg(CONFIG_FILE);
     exec($cmd, $dummy, $exitCode);
     return $exitCode === 0;
 }
 
-function httpGet(string $url, int $timeout = 15): string
-{
-    $headers = [
-        'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language: de-DE,de;q=0.9,en;q=0.5',
-    ];
-
-    $ctx = stream_context_create([
-        'http' => [
-            'method' => 'GET',
-            'header' => implode("\r\n", $headers),
-            'timeout' => $timeout,
-        ],
-    ]);
-
-    $resp = @file_get_contents($url, false, $ctx);
-    if ($resp === false) {
-        throw new RuntimeException("Request failed: $url");
-    }
-    return $resp;
-}
-
-function parseGermanDate(string $dateStr, string $timeStr): ?DateTimeImmutable
-{
-    if ($dateStr === '') return null;
-    if (preg_match('/(\d{2})\.(\d{2})\.(\d{4})/', $dateStr, $m)) {
-        [$all, $d, $mth, $y] = $m;
-    } elseif (preg_match('/(\d{2})\.(\d{2})\.(\d{2})/', $dateStr, $m)) {
-        [$all, $d, $mth, $y] = $m;
-        $y = '20' . $y;
-    } else {
-        return null;
-    }
-
-    $hour = '00';
-    $min = '00';
-    if (preg_match('/(\d{2}):(\d{2})/', $timeStr, $tm)) {
-        $hour = $tm[1];
-        $min = $tm[2];
-    }
-
-    return DateTimeImmutable::createFromFormat('Y-m-d H:i', "$y-$mth-$d $hour:$min") ?: null;
-}
-
-function formatGermanDate(DateTimeImmutable $date): string
-{
-    return $date->format('d.m.Y');
-}
-
-function isCancelledGameStatus(string $text): bool
-{
-    $normalized = mb_strtolower(normalizeText($text), 'UTF-8');
-    return in_array($normalized, ['absetzung', 'abgesetzt', 'abgesagt', 'ausgefallen', 'annulliert'], true);
-}
-
-function createXPathFromHtml(string $html): DOMXPath
-{
-    $dom = new DOMDocument();
-    libxml_use_internal_errors(true);
-    if (function_exists('iconv')) {
-        $clean = iconv('UTF-8', 'UTF-8//IGNORE', $html);
-        if ($clean !== false) {
-            $html = $clean;
-        }
-    }
-    $dom->loadHTML('<?xml encoding="UTF-8">' . $html, LIBXML_NOWARNING | LIBXML_NOERROR);
-    libxml_clear_errors();
-    return new DOMXPath($dom);
-}
-
-function parseGameDetail(string $url): array
-{
-    if ($url === '') return [];
-    try {
-        $xpath = createXPathFromHtml(httpGet($url));
-    } catch (Throwable $e) {
-        return [];
-    }
-
-    $logos = [];
-    foreach ([
-        '//*[contains(@class,"team") and contains(@class,"home")]//img[1]',
-        '//*[contains(@class,"team") and contains(@class,"guest")]//img[1]',
-        '//*[contains(@class,"club") and contains(@class,"home")]//img[1]',
-        '//*[contains(@class,"club") and contains(@class,"guest")]//img[1]',
-        '(//img[contains(@src,"getLogo") or contains(@data-src,"getLogo")])[1]',
-        '(//img[contains(@src,"getLogo") or contains(@data-src,"getLogo")])[2]',
-    ] as $expr) {
-        $node = $xpath->query($expr)?->item(0);
-        if (!$node instanceof DOMElement) continue;
-        $src = $node->getAttribute('src') ?: $node->getAttribute('data-src');
-        if ($src === '') {
-            $srcset = $node->getAttribute('srcset');
-            if ($srcset !== '') {
-                $src = preg_split('/\s+/', trim($srcset))[0] ?? '';
-            }
-        }
-        if ($src !== '') {
-            $logos[] = toAbsoluteUrl($src);
-        }
-    }
-    $logos = array_values(array_unique(array_filter($logos)));
-
-    // If we still don't have logos, try to extract club IDs from links
-    if (count($logos) < 2) {
-        $clubIds = [];
-        foreach ([
-            'string(//*[contains(@class,"team") and contains(@class,"home")]//a[contains(@href,"/verein/") or contains(@href,"/mannschaft/")][1]/@href)',
-            'string(//*[contains(@class,"team") and contains(@class,"guest")]//a[contains(@href,"/verein/") or contains(@href,"/mannschaft/")][1]/@href)',
-            'string(//*[contains(@class,"club") and contains(@class,"home")]//a[contains(@href,"/verein/") or contains(@href,"/mannschaft/")][1]/@href)',
-            'string(//*[contains(@class,"club") and contains(@class,"guest")]//a[contains(@href,"/verein/") or contains(@href,"/mannschaft/")][1]/@href)',
-        ] as $expr) {
-            $href = $xpath->evaluate($expr);
-            if ($href !== '' && preg_match('~/id/([^/?#]+)~', $href, $m)) {
-                $clubIds[] = 'https://www.fussball.de/export.media/-/action/getLogo/format/7/id/' . $m[1];
-            }
-        }
-        // Merge extracted club IDs with existing logos
-        foreach ($clubIds as $id) {
-            if (!in_array($id, $logos, true)) {
-                $logos[] = $id;
-            }
-        }
-    }
-
-    $result = '';
-    foreach ([
-        'string(//*[contains(@class,"result")][1])',
-        'string(//*[contains(@class,"score")][1])',
-        'string(//*[contains(@class,"match-result")][1])',
-    ] as $expr) {
-        $text = normalizeText($xpath->evaluate($expr));
-        if ($text !== '' && preg_match('/(\d{1,2}:\d{1,2}|-:-)/', $text, $m)) {
-            $result = $m[1];
-            break;
-        }
-    }
-
-    $venueName = '';
-    foreach ([
-        'string(//a[contains(@class,"location")][1])',
-        'string(//*[contains(@class,"match-place")]//*[contains(@class,"location")][1])',
-        'string(//*[contains(@class,"game-place")]//*[contains(@class,"location")][1])',
-    ] as $expr) {
-        $text = normalizeText($xpath->evaluate($expr));
-        if ($text !== '') {
-            $venueName = $text;
-            break;
-        }
-    }
-
-    $statusText = '';
-    foreach ([
-        'string(//*[contains(@class,"result")]//*[contains(@class,"info-text")][1])',
-        'string(//*[contains(@class,"result")][1])',
-        'string(//*[contains(@class,"match-result")]//*[contains(@class,"info-text")][1])',
-        'string(//*[contains(@class,"match-result")][1])',
-        'string(//*[contains(@class,"score")]//*[contains(@class,"info-text")][1])',
-    ] as $expr) {
-        $text = normalizeText($xpath->evaluate($expr));
-        if ($text !== '') {
-            $statusText = $text;
-            break;
-        }
-    }
-
-    return [
-        'homeLogoUrl' => $logos[0] ?? '',
-        'guestLogoUrl' => $logos[1] ?? '',
-        'result' => $result,
-        'venueName' => $venueName,
-        'statusText' => $statusText,
-    ];
-}
-
-function parseClubMatchplanHtml(string $html): array
-{
-    $xpath = createXPathFromHtml($html);
-
-    $rows = $xpath->query('//table[contains(@class,"table-striped")]/tbody/tr');
-    $games = [];
-    $currentDate = '';
-    $currentTime = '';
-    $currentCompetition = '';
-
-    foreach ($rows as $i => $row) {
-        $class = ' ' . ($row->attributes?->getNamedItem('class')?->nodeValue ?? '') . ' ';
-
-        if (str_contains($class, ' row-headline ') || str_contains($class, ' row-venue ')) {
-            continue;
-        }
-
-        if (str_contains($class, ' row-competition ')) {
-            $dateText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-date")][1])', $row));
-            $competitionText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-team")][1])', $row));
-            preg_match('/(\d{2}\.\d{2}\.(?:\d{2}|\d{4}))/', $dateText, $dm);
-            preg_match('/(\d{2}:\d{2})/', $dateText, $tm);
-            $currentDate = $dm[1] ?? '';
-            $currentTime = $tm[1] ?? '';
-            $currentCompetition = $competitionText;
-            continue;
-        }
-
-        $clubCells = $xpath->query('.//td[contains(@class,"column-club")]', $row);
-        if (!$clubCells || $clubCells->length < 1 || $currentDate === '') continue;
-
-        $homeCell = $clubCells->item(0);
-        $guestCell = $clubCells->item(1);
-        $homeTeam = normalizeText($xpath->evaluate('string(.//*[contains(@class,"club-name")][1])', $homeCell) ?: $homeCell?->textContent);
-        $guestTeam = normalizeText(($guestCell ? $xpath->evaluate('string(.//*[contains(@class,"club-name") or contains(@class,"info-text")][1])', $guestCell) : '') ?: $guestCell?->textContent);
-        if ($homeTeam === '') continue;
-        if (preg_match('/^(spielfrei|bye)$/i', $homeTeam) || preg_match('/^(spielfrei|bye)$/i', $guestTeam)) continue;
-
-        $extractLogo = function(?DOMNode $cell) use ($xpath): string {
-            if (!$cell) return '';
-
-            // Try to get image from src attribute
-            $img = $xpath->evaluate('string(.//img[1]/@src)', $cell);
-            if ($img === '') {
-                // Fallback to data-src (lazy load)
-                $img = $xpath->evaluate('string(.//img[1]/@data-src)', $cell);
-            }
-            if ($img === '') {
-                // Fallback to srcset (responsive images)
-                $srcset = $xpath->evaluate('string(.//img[1]/@srcset)', $cell);
-                if ($srcset !== '') {
-                    $img = preg_split('/\s+/', trim($srcset))[0] ?? '';
-                }
-            }
-            if ($img !== '') return toAbsoluteUrl($img);
-
-            // If no image found, try to extract club/team ID from links
-            // Try multiple link patterns for better robustness
-            $hrefs = [
-                $xpath->evaluate('string(.//*[contains(@class,"club-wrapper")][1]/@href)', $cell),
-                $xpath->evaluate('string(.//*[contains(@class,"club-name")][1]/../@href)', $cell),
-                $xpath->evaluate('string(.//a[contains(@href,"/verein/") or contains(@href,"/mannschaft/")][1]/@href)', $cell),
-                $xpath->evaluate('string(.//a[1]/@href)', $cell),
-            ];
-
-            foreach ($hrefs as $href) {
-                if ($href !== '' && preg_match('~/id/([^/?#]+)~', $href, $m)) {
-                    return 'https://www.fussball.de/export.media/-/action/getLogo/format/7/id/' . $m[1];
-                }
-            }
-
-            return '';
-        };
-
-        $rawScoreText = normalizeText($xpath->evaluate('string(.//td[contains(@class,"column-score") or contains(@class,"column-result")][1])', $row));
-        if (isCancelledGameStatus($rawScoreText)) {
-            continue;
-        }
-
-        $scoreText = $rawScoreText;
-        if ($scoreText !== '' && !preg_match('/^(\d{1,2}:\d{2}|\d{2}:\d{2})$/', $scoreText)) {
-            if (preg_match('/(\d{1,2}:\d{1,2}|-:-)/', $scoreText, $sm)) {
-                $scoreText = $sm[1];
-            }
-        } else {
-            $scoreText = '';
-        }
-
-        $gameUrl = toAbsoluteUrl((string)($xpath->evaluate('string(.//a[contains(normalize-space(.),"Zum Spiel")][1]/@href)', $row) ?: ''));
-        if ($gameUrl === '') {
-            $gameUrl = toAbsoluteUrl((string)($xpath->evaluate('string(.//a[contains(@href,"/spiel/")][1]/@href)', $row) ?: ''));
-        }
-
-        $venueName = '';
-        for ($j = $i + 1; $j < $rows->length; $j++) {
-            $next = $rows->item($j);
-            $nextClass = ' ' . ($next->attributes?->getNamedItem('class')?->nodeValue ?? '') . ' ';
-            if (str_contains($nextClass, ' row-competition ')) break;
-            if (str_contains($nextClass, ' row-venue ')) {
-                $venueName = normalizeText($xpath->evaluate('string(.//td[@colspan="3"][1])', $next) ?: $next->textContent);
-                break;
-            }
-        }
-
-        $parsedDate = parseGermanDate($currentDate, $currentTime);
-        if (!$parsedDate) continue;
-
-        $homeLogoUrl = $extractLogo($homeCell);
-        $guestLogoUrl = $extractLogo($guestCell);
-        $detail = $gameUrl !== '' ? parseGameDetail($gameUrl) : [];
-        if (($homeLogoUrl === '' || $guestLogoUrl === '') && !empty($detail)) {
-            $homeLogoUrl = $homeLogoUrl !== '' ? $homeLogoUrl : ($detail['homeLogoUrl'] ?? '');
-            $guestLogoUrl = $guestLogoUrl !== '' ? $guestLogoUrl : ($detail['guestLogoUrl'] ?? '');
-        }
-        if ($scoreText === '' && !empty($detail['result'])) {
-            $scoreText = (string)$detail['result'];
-        }
-        if ($venueName === '' && !empty($detail['venueName'])) {
-            $venueName = normalizeText((string)$detail['venueName']);
-        }
-        if (!empty($detail['statusText']) && isCancelledGameStatus((string)$detail['statusText'])) {
-            continue;
-        }
-
-        $games[] = [
-            'venueId' => slugifyVenue($venueName),
-            'venueName' => $venueName,
-            'date' => formatGermanDate($parsedDate),
-            'time' => $currentTime,
-            'homeTeam' => $homeTeam,
-            'homeLogoUrl' => $homeLogoUrl,
-            'guestTeam' => $guestTeam,
-            'guestLogoUrl' => $guestLogoUrl,
-            'competition' => $currentCompetition,
-            'result' => $scoreText,
-            'gameUrl' => $gameUrl,
-            'startDate' => $parsedDate->format(DATE_ATOM),
-        ];
-    }
-
-    return $games;
-}
-
 function getJsonBody(): array
 {
-    $raw = file_get_contents('php://input');
-    if (!$raw) return [];
-    $data = json_decode($raw, true);
-    return is_array($data) ? $data : [];
+    $raw = file_get_contents('php://input', false, null, 0, 65537);
+    if (strlen((string)$raw) > 65536) {
+        jsonResponse(['error' => 'Anfrage zu groß.'], 413);
+        exit;
+    }
+    $data = json_decode((string)$raw, true);
+    if (!is_array($data)) {
+        jsonResponse(['error' => 'Ungültige JSON-Anfrage.'], 400);
+        exit;
+    }
+    return $data;
 }
 
 // HTTP-Routing nur im Web-Context ausführen; CLI-Skripte (z.B. parse_matchplan.php)
@@ -903,7 +520,50 @@ $requestUri = (string)($_SERVER['REQUEST_URI'] ?? '/');
 $uri = parse_url($requestUri, PHP_URL_PATH) ?: '/';
 parse_str(parse_url($requestUri, PHP_URL_QUERY) ?: '', $query);
 
-// Public POST endpoint for submitting requests must be handled regardless of GET/HEAD block.
+foreach ($query as $field => $value) {
+    if (is_array($value) && ($field !== 'venueId' || array_filter($value, 'is_array'))) {
+        jsonResponse(['error' => 'Ungültiger Parameter.'], 400);
+        return;
+    }
+}
+
+set_exception_handler(static function (Throwable $e): void {
+    error_log($e->getMessage());
+    jsonResponse(['error' => 'Daten konnten nicht verarbeitet werden.'], 500);
+});
+
+$editConfig = $method === 'PUT' && in_array($uri, ['/api/config/club', '/api/config/venues'], true);
+if ($editConfig || str_starts_with($uri, '/api/admin/')) {
+    header('Cache-Control: no-store');
+    $authError = ensureStatsPasswordAuthorized(rawurldecode($_SERVER['HTTP_X_ADMIN_PASSWORD'] ?? ''));
+    if ($authError !== null) {
+        jsonResponse(['error' => $authError['error']], $authError['status']);
+        return;
+    }
+}
+
+// Die Sperre gilt vom Lesen bis zum atomaren Austausch der Datei.
+if ($editConfig || in_array($uri, ['/api/shared-config', '/api/admin/shared-config', '/api/requests/submit'], true)) {
+    $file = match ($uri) {
+        '/api/requests/submit' => DATA_DIR . '/requests',
+        '/api/shared-config', '/api/admin/shared-config' => SHARED_CONFIGS_FILE,
+        default => DATA_DIR . '/config',
+    };
+    $lock = lockStore($file);
+    if (!$lock) {
+        jsonResponse(['error' => 'Speicher nicht verfügbar.'], 503);
+        return;
+    }
+}
+
+if ($editConfig) {
+    $config = loadConfig();
+    if (!$config) {
+        jsonResponse(['error' => 'config.yaml konnte nicht gelesen werden.'], 500);
+        return;
+    }
+}
+
 if ($method === 'POST' && $uri === '/api/requests/submit') {
     // Öffentlicher Endpoint: nur Anfragen speichern. Keine automatische Verarbeitung.
 
@@ -913,15 +573,26 @@ if ($method === 'POST' && $uri === '/api/requests/submit') {
     $maxNameLen = 200;
 
     $body = getJsonBody();
-    $source    = substr(trim((string)($body['source_url'] ?? '')), 0, $maxUrlLen);
-    $text      = substr(trim((string)($body['text'] ?? '')), 0, $maxTextLen);
-    $club      = substr(trim((string)($body['club_name'] ?? '')), 0, $maxNameLen);
-    $team      = substr(trim((string)($body['team'] ?? '')), 0, $maxNameLen);
-    $ageClass  = substr(trim((string)($body['age_class'] ?? '')), 0, $maxNameLen);
-    $competition = substr(trim((string)($body['competition'] ?? '')), 0, $maxNameLen);
-    $submitter = trim((string)($body['submitter'] ?? '')) ?: ($_SERVER['REMOTE_ADDR'] ?? 'web');
+    foreach (['source_url', 'text', 'club_name', 'team', 'age_class', 'competition', 'submitter'] as $field) {
+        if (isset($body[$field]) && !is_string($body[$field])) {
+            jsonResponse(['error' => 'Ungültiges Eingabefeld.'], 400);
+            return;
+        }
+    }
+    $source    = mb_substr(trim((string)($body['source_url'] ?? '')), 0, $maxUrlLen);
+    $text      = mb_substr(trim((string)($body['text'] ?? '')), 0, $maxTextLen);
+    $club      = mb_substr(trim((string)($body['club_name'] ?? '')), 0, $maxNameLen);
+    $team      = mb_substr(trim((string)($body['team'] ?? '')), 0, $maxNameLen);
+    $ageClass  = mb_substr(trim((string)($body['age_class'] ?? '')), 0, $maxNameLen);
+    $competition = mb_substr(trim((string)($body['competition'] ?? '')), 0, $maxNameLen);
+    $submitter = mb_substr(trim((string)($body['submitter'] ?? '')), 0, $maxNameLen) ?: ($_SERVER['REMOTE_ADDR'] ?? 'web');
 
-    if ($source === '' && $text === '') { jsonResponse(['error' => 'source_url or text required'], 400); return; }
+    if ($source === '' && $text === '') { jsonResponse(['error' => 'Link oder Text erforderlich.'], 400); return; }
+    if (str_starts_with($source, '/')) $source = toAbsoluteUrl($source);
+    if ($source !== '' && (!preg_match('~^https?://~i', $source) || !parse_url($source, PHP_URL_HOST) || preg_match('/\s/', $source))) {
+        jsonResponse(['error' => 'Ungültige Quelladresse.'], 400);
+        return;
+    }
 
     // Einfaches IP-basiertes Rate-Limiting: max. 5 Anfragen pro IP pro 10 Minuten
     $clientIp = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
@@ -943,19 +614,12 @@ if ($method === 'POST' && $uri === '/api/requests/submit') {
         jsonResponse(['error' => 'Zu viele Anfragen. Bitte später erneut versuchen.'], 429); return;
     }
     $rateData[] = $now;
-    file_put_contents($rateFile, json_encode($rateData), LOCK_EX);
-
-    if ($source !== '') {
-        if (!preg_match('/^https?:\/\//i', $source)) {
-            if (str_starts_with($source, '/')) {
-                $source = toAbsoluteUrl($source);
-            } else {
-                jsonResponse(['error' => 'Invalid source_url'], 400); return;
-            }
-        }
+    if (file_put_contents($rateFile, json_encode($rateData), LOCK_EX) === false) {
+        jsonResponse(['error' => 'Anfrage konnte nicht verarbeitet werden.'], 500);
+        return;
     }
 
-    $id = 'req-' . gmdate('Ymd\THis') . '-' . substr(md5($source . $text . $submitter), 0, 6);
+    $id = 'req-' . gmdate('Ymd\THis') . '-' . bin2hex(random_bytes(6));
     $dir = DATA_DIR . '/requests/pending';
     if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
         jsonResponse(['error' => 'Could not create requests directory'], 500); return;
@@ -978,7 +642,11 @@ if ($method === 'POST' && $uri === '/api/requests/submit') {
     $fn = $dir . '/' . $id . '.json';
     $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if ($json === false) { jsonResponse(['error' => 'Encoding error'], 500); return; }
-    if (file_put_contents($fn, $json . PHP_EOL, LOCK_EX) === false) { jsonResponse(['error' => 'Could not save request'], 500); return; }
+    if (file_put_contents($fn . '.tmp', $json, LOCK_EX) !== strlen($json) || !rename($fn . '.tmp', $fn)) {
+        @unlink($fn . '.tmp');
+        jsonResponse(['error' => 'Anfrage konnte nicht gespeichert werden.'], 500);
+        return;
+    }
 
     jsonResponse(['ok' => true, 'id' => $id, 'path' => str_replace(__DIR__ . '/', '', $fn)]);
     return;
@@ -1060,18 +728,15 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
         $dateFrom = (string)($query['dateFrom'] ?? '');
         $dateTo = (string)($query['dateTo'] ?? '');
         $matchType = isset($query['matchType']) ? (int)$query['matchType'] : 1;
-        $max = isset($query['max']) ? (int)$query['max'] : 100;
+        $max = isset($query['max']) ? max(1, (int)$query['max']) : null;
         $clubName = trim((string)($query['clubName'] ?? ''));
         $clubLogoUrl = trim((string)($query['clubLogoUrl'] ?? ''));
         $clubLocation = trim((string)($query['clubLocation'] ?? ''));
-        if ($id === '') { jsonResponse(['error' => 'Vereins-ID erforderlich.'], 400); return; }
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) { jsonResponse(['error' => 'dateFrom muss im Format YYYY-MM-DD angegeben werden.'], 400); return; }
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) { jsonResponse(['error' => 'dateTo muss im Format YYYY-MM-DD angegeben werden.'], 400); return; }
-        $max = min(max($max, 1), 200);
-        $url = FUSSBALL_DE_BASE . '/ajax.club.matchplan/-/id/' . rawurlencode($id) . '/mode/PAGE/show-filter/false/max/' . rawurlencode((string)$max) . '/datum-von/' . rawurlencode($dateFrom) . '/datum-bis/' . rawurlencode($dateTo) . '/match-type/' . rawurlencode((string)$matchType) . '/show-venues/checked/offset/0';
+        if (!preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $id)) { jsonResponse(['error' => 'Gültige Vereins-ID erforderlich.'], 400); return; }
+        if (!validMatchplanRange($dateFrom, $dateTo)) { jsonResponse(['error' => 'Ungültiger Zeitraum (YYYY-MM-DD).'], 400); return; }
         try {
-            $games = parseClubMatchplanHtml(httpGet($url));
-            recordClubParse($id, $clubName, $clubLogoUrl, $clubLocation);
+            $games = fetchClubMatchplan($id, $dateFrom, $dateTo, $max, $matchType);
+            if (!isHeadRequest()) recordClubParse($id, $clubName, $clubLogoUrl, $clubLocation);
             jsonResponse($games);
         } catch (Throwable $e) {
             jsonResponse(['error' => 'Fehler beim Laden des Vereinsspielplans'], 502);
@@ -1080,23 +745,11 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
     }
 
     if ($uri === '/api/admin/club-parse-stats') {
-        $providedPassword = (string)($query['password'] ?? '');
-        $authError = ensureStatsPasswordAuthorized($providedPassword);
-        if ($authError !== null) {
-            jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-            return;
-        }
-        jsonResponse(buildStatsResponse(loadUsageStats()));
+        jsonResponse(buildStatsResponse(readStore(USAGE_STATS_FILE, 'clubs')));
         return;
     }
 
     if ($uri === '/api/admin/config') {
-        $providedPassword = (string)($query['password'] ?? '');
-        $authError = ensureStatsPasswordAuthorized($providedPassword);
-        if ($authError !== null) {
-            jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-            return;
-        }
         $config = loadConfig();
         if ($config === null) {
             jsonResponse(['error' => 'config.yaml nicht gefunden.'], 404);
@@ -1107,15 +760,9 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
     }
 
     if ($uri === '/api/admin/dashboard') {
-        $providedPassword = (string)($query['password'] ?? '');
-        $authError = ensureStatsPasswordAuthorized($providedPassword);
-        if ($authError !== null) {
-            jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-            return;
-        }
         $config = loadConfig();
         jsonResponse([
-            'stats' => buildStatsResponse(loadUsageStats()),
+            'stats' => buildStatsResponse(readStore(USAGE_STATS_FILE, 'clubs')),
             'config' => $config === null ? null : $config,
             'configAvailable' => $config !== null,
             'sharedConfigs' => listSharedConfigsForAdmin(),
@@ -1124,12 +771,6 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
     }
 
     if ($uri === '/api/admin/shared-configs') {
-        $providedPassword = (string)($query['password'] ?? '');
-        $authError = ensureStatsPasswordAuthorized($providedPassword);
-        if ($authError !== null) {
-            jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-            return;
-        }
         jsonResponse(['configs' => listSharedConfigsForAdmin()]);
         return;
     }
@@ -1140,16 +781,18 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
             jsonResponse(['error' => 'Konfigurations-ID erforderlich.'], 400);
             return;
         }
-        $store = loadSharedConfigsStore();
+        $store = readStore(SHARED_CONFIGS_FILE, 'configs');
         $config = $store['configs'][$id] ?? null;
         if (!is_array($config)) {
             jsonResponse(['error' => 'Konfiguration nicht gefunden.'], 404);
             return;
         }
-        $config['hits'] = ((int)($config['hits'] ?? 0)) + 1;
-        $config['lastAccessedAt'] = gmdate(DATE_ATOM);
-        $store['configs'][$id] = $config;
-        saveSharedConfigsStore($store);
+        if (!isHeadRequest()) {
+            $config['hits'] = ((int)($config['hits'] ?? 0)) + 1;
+            $config['lastAccessedAt'] = gmdate(DATE_ATOM);
+            $store['configs'][$id] = $config;
+            if (!writeStore(SHARED_CONFIGS_FILE, $store)) error_log('Zugriff konnte nicht gezählt werden.');
+        }
         jsonResponse([
             'id' => $id,
             'club' => is_array($config['club'] ?? null) ? $config['club'] : (object)[],
@@ -1160,7 +803,7 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
     }
 
     if ($uri === '/api/demo') {
-        $today = new DateTimeImmutable('today');
+        $today = new DateTimeImmutable('today', new DateTimeZone('Europe/Berlin'));
         $entries = [
             [0,10,0,'SV Demo 1','FC Test A','Kreisliga','platz1','Sportplatz 1'],
             [0,12,0,'VfB Demo 2','TSV Test B','Kreispokal','platz1','Sportplatz 1'],
@@ -1186,18 +829,19 @@ if (($method === 'GET' || $method === 'HEAD') && str_starts_with($uri, '/api/'))
         return;
     }
 
-    
-
     jsonResponse(['error' => 'Not found'], 404);
     return;
 }
 
 if ($method === 'PUT' && $uri === '/api/config/club') {
     $body = getJsonBody();
-    $id = trim((string)($body['id'] ?? ''));
-    $name = trim((string)($body['name'] ?? ''));
-    if ($id === '') { jsonResponse(['error' => 'Vereins-ID erforderlich.'], 400); return; }
-    $config = loadConfig() ?? [];
+    if (!is_string($body['id'] ?? null) || !is_string($body['name'] ?? '')) {
+        jsonResponse(['error' => 'Ungültige Vereinsdaten.'], 400);
+        return;
+    }
+    $id = trim($body['id']);
+    $name = trim($body['name'] ?? '');
+    if (!preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $id)) { jsonResponse(['error' => 'Gültige Vereins-ID erforderlich.'], 400); return; }
     $config['club'] = ['id' => $id];
     if ($name !== '') $config['club']['name'] = $name;
     if (!saveConfig($config)) { jsonResponse(['error' => 'Konfiguration konnte nicht gespeichert werden.'], 500); return; }
@@ -1208,20 +852,37 @@ if ($method === 'PUT' && $uri === '/api/config/club') {
 if ($method === 'PUT' && $uri === '/api/config/venues') {
     $body = getJsonBody();
     $venues = $body['venues'] ?? null;
-    if (!is_array($venues)) { jsonResponse(['error' => 'venues muss ein Array sein.'], 400); return; }
-    foreach ($venues as $v) {
-        if (!is_array($v)) { jsonResponse(['error' => 'Ungültiges Venue-Objekt.'], 400); return; }
-        if (isset($v['aliases']) && !is_array($v['aliases'])) { jsonResponse(['error' => 'aliases muss ein Array sein.'], 400); return; }
-        if (isset($v['name_patterns']) && !is_array($v['name_patterns'])) { jsonResponse(['error' => 'name_patterns muss ein Array sein.'], 400); return; }
+    if (!is_array($venues) || !array_is_list($venues)) {
+        jsonResponse(['error' => 'Spielstätten als Liste angeben.'], 400);
+        return;
     }
-    $config = loadConfig() ?? [];
-    $config['venues'] = array_map(function(array $v) {
+    $config['venues'] = [];
+    foreach ($venues as $venue) {
         $entry = [];
-        foreach (['id','name'] as $k) if (!empty($v[$k])) $entry[$k] = (string)$v[$k];
-        if (!empty($v['aliases']) && is_array($v['aliases'])) $entry['aliases'] = array_values(array_map('strval', $v['aliases']));
-        if (!empty($v['name_patterns']) && is_array($v['name_patterns'])) $entry['name_patterns'] = array_values(array_map('strval', $v['name_patterns']));
-        return $entry;
-    }, $venues);
+        if (is_array($venue)) {
+            foreach (['id', 'name'] as $key) {
+                if (!isset($venue[$key])) continue;
+                if (!is_string($venue[$key])) {
+                    jsonResponse(['error' => 'Ungültige Spielstätte.'], 400);
+                    return;
+                }
+                if (trim($venue[$key]) !== '') $entry[$key] = trim($venue[$key]);
+            }
+            foreach (['aliases', 'name_patterns'] as $key) {
+                $values = $venue[$key] ?? [];
+                if (!is_array($values) || !array_is_list($values) || array_filter($values, fn($v) => !is_string($v) || trim($v) === '')) {
+                    jsonResponse(['error' => "Ungültige Liste für $key."], 400);
+                    return;
+                }
+                if ($values) $entry[$key] = $values;
+            }
+        }
+        if (!$entry) {
+            jsonResponse(['error' => 'Leere oder ungültige Spielstätte.'], 400);
+            return;
+        }
+        $config['venues'][] = $entry;
+    }
     if (!saveConfig($config)) { jsonResponse(['error' => 'Konfiguration konnte nicht gespeichert werden.'], 500); return; }
     jsonResponse(['ok' => true, 'venues' => $config['venues']]);
     return;
@@ -1229,30 +890,46 @@ if ($method === 'PUT' && $uri === '/api/config/venues') {
 
 if ($method === 'POST' && $uri === '/api/shared-config') {
     $body = getJsonBody();
-    $payload = normalizeSharedConfigPayload($body);
-    $clubId = trim((string)($payload['club']['id'] ?? ''));
-    if ($clubId === '') {
-        jsonResponse(['error' => 'Mindestens ein Verein ist erforderlich.'], 400);
+    $extra = $body['additionalClubs'] ?? [];
+    if (!is_array($extra) || !array_is_list($extra) || !is_string($body['id'] ?? '')) {
+        jsonResponse(['error' => 'Ungültige Konfiguration.'], 400);
         return;
     }
-    $store = loadSharedConfigsStore();
-    $configs = is_array($store['configs'] ?? null) ? $store['configs'] : [];
+    foreach ([$body['club'] ?? null, ...$extra] as $club) {
+        if (!is_array($club) || !is_string($club['id'] ?? null) || !preg_match('/^[a-zA-Z0-9_-]{1,128}$/D', $club['id'])) {
+            jsonResponse(['error' => 'Ungültige Vereins-ID.'], 400);
+            return;
+        }
+        foreach (['name', 'location', 'logoUrl', 'logo'] as $key) {
+            if (isset($club[$key]) && !is_string($club[$key])) {
+                jsonResponse(['error' => 'Ungültige Vereinsdaten.'], 400);
+                return;
+            }
+        }
+    }
+    $payload = [
+        'club' => normalizeSharedClub($body['club']),
+        'additionalClubs' => array_map('normalizeSharedClub', $extra),
+    ];
+    $store = readStore(SHARED_CONFIGS_FILE, 'configs');
+    $configs = $store['configs'];
     $id = sanitizeSharedConfigId((string)($body['id'] ?? ''));
     if ($id === '') {
         $id = generateSharedConfigId($configs);
     }
     $now = gmdate(DATE_ATOM);
-    $existing = is_array($configs[$id] ?? null) ? $configs[$id] : [];
-    $configs[$id] = [
-        'club' => $payload['club'],
-        'additionalClubs' => $payload['additionalClubs'],
-        'createdAt' => $existing['createdAt'] ?? $now,
+    if (isset($configs[$id])) {
+        jsonResponse(['error' => 'Diese ID ist vergeben. Für eine neue Konfiguration das ID-Feld leeren.'], 409);
+        return;
+    }
+    $configs[$id] = $payload + [
+        'createdAt' => $now,
         'updatedAt' => $now,
-        'hits' => (int)($existing['hits'] ?? 0),
-        'lastAccessedAt' => $existing['lastAccessedAt'] ?? null,
+        'hits' => 0,
+        'lastAccessedAt' => null,
     ];
     $store['configs'] = $configs;
-    if (!saveSharedConfigsStore($store)) {
+    if (!writeStore(SHARED_CONFIGS_FILE, $store)) {
         jsonResponse(['error' => 'Konfiguration konnte nicht gespeichert werden.'], 500);
         return;
     }
@@ -1261,13 +938,7 @@ if ($method === 'POST' && $uri === '/api/shared-config') {
 }
 
 if ($method === 'PATCH' && $uri === '/api/admin/shared-config') {
-    $providedPassword = (string)($_GET['password'] ?? '');
-    $authError = ensureStatsPasswordAuthorized($providedPassword);
-    if ($authError !== null) {
-        jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-        return;
-    }
-    $id = sanitizeSharedConfigId((string)($_GET['id'] ?? ''));
+    $id = sanitizeSharedConfigId((string)($query['id'] ?? ''));
     if ($id === '') {
         jsonResponse(['error' => 'Konfigurations-ID erforderlich.'], 400);
         return;
@@ -1278,7 +949,7 @@ if ($method === 'PATCH' && $uri === '/api/admin/shared-config') {
         jsonResponse(['error' => 'Neue Konfigurations-ID erforderlich.'], 400);
         return;
     }
-    $store = loadSharedConfigsStore();
+    $store = readStore(SHARED_CONFIGS_FILE, 'configs');
     $config = $store['configs'][$id] ?? null;
     if (!is_array($config)) {
         jsonResponse(['error' => 'Konfiguration nicht gefunden.'], 404);
@@ -1291,7 +962,7 @@ if ($method === 'PATCH' && $uri === '/api/admin/shared-config') {
     $config['updatedAt'] = gmdate(DATE_ATOM);
     unset($store['configs'][$id]);
     $store['configs'][$newId] = $config;
-    if (!saveSharedConfigsStore($store)) {
+    if (!writeStore(SHARED_CONFIGS_FILE, $store)) {
         jsonResponse(['error' => 'Konfiguration konnte nicht umbenannt werden.'], 500);
         return;
     }
@@ -1300,24 +971,18 @@ if ($method === 'PATCH' && $uri === '/api/admin/shared-config') {
 }
 
 if ($method === 'DELETE' && $uri === '/api/admin/shared-config') {
-    $providedPassword = (string)($_GET['password'] ?? '');
-    $authError = ensureStatsPasswordAuthorized($providedPassword);
-    if ($authError !== null) {
-        jsonResponse(['error' => $authError['error']], (int)$authError['status']);
-        return;
-    }
-    $id = sanitizeSharedConfigId((string)($_GET['id'] ?? ''));
+    $id = sanitizeSharedConfigId((string)($query['id'] ?? ''));
     if ($id === '') {
         jsonResponse(['error' => 'Konfigurations-ID erforderlich.'], 400);
         return;
     }
-    $store = loadSharedConfigsStore();
+    $store = readStore(SHARED_CONFIGS_FILE, 'configs');
     if (!isset($store['configs'][$id])) {
         jsonResponse(['error' => 'Konfiguration nicht gefunden.'], 404);
         return;
     }
     unset($store['configs'][$id]);
-    if (!saveSharedConfigsStore($store)) {
+    if (!writeStore(SHARED_CONFIGS_FILE, $store)) {
         jsonResponse(['error' => 'Konfiguration konnte nicht gelöscht werden.'], 500);
         return;
     }
@@ -1332,7 +997,7 @@ if (($method === 'GET' || $method === 'HEAD') && ($uri === '/' || !str_starts_wi
     }
     $path = realpath(__DIR__ . '/public' . $file);
     $public = realpath(__DIR__ . '/public');
-    if ($path && $public && str_starts_with($path, $public) && is_file($path)) {
+    if ($path && $public && str_starts_with($path, $public . DIRECTORY_SEPARATOR) && is_file($path)) {
         $ext = pathinfo($path, PATHINFO_EXTENSION);
         $mime = [
             'html'=>'text/html; charset=utf-8',

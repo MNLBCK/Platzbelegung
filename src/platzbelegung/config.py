@@ -100,9 +100,7 @@ def _find_config_file() -> Path | None:
     """Sucht nach config.yaml im Projektverzeichnis."""
     env_path = os.environ.get("PLATZBELEGUNG_CONFIG")
     if env_path:
-        p = Path(env_path)
-        if p.exists():
-            return p
+        return Path(env_path)
     # config.yaml im Repo-Root (drei Ebenen über dieser Datei)
     candidate = Path(__file__).parent.parent.parent / "config.yaml"
     if candidate.exists():
@@ -116,7 +114,13 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             "PyYAML ist nicht installiert. Bitte 'pip install pyyaml' ausführen."
         )
     with open(path, encoding="utf-8") as f:
-        return _yaml.safe_load(f) or {}
+        try:
+            raw = _yaml.safe_load(f)
+        except _yaml.YAMLError as exc:
+            raise ValueError(f"Ungültige YAML-Datei {path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ValueError(f"Ungültige Konfiguration in {path}")
+        return raw
 
 
 def _parse_date_range(raw: dict[str, Any]) -> DateRangeConfig:
@@ -129,6 +133,10 @@ def _parse_date_range(raw: dict[str, Any]) -> DateRangeConfig:
             start = date.fromisoformat(str(raw_start))
         if raw_end:
             end = date.fromisoformat(str(raw_end))
+        if not start or not end or start > end:
+            raise ValueError("date_range benötigt start und end in aufsteigender Reihenfolge.")
+    elif mode != "auto":
+        raise ValueError("date_range.mode muss auto oder manual sein.")
     return DateRangeConfig(mode=mode, start=start, end=end)
 
 
@@ -163,11 +171,11 @@ def load_config(path: Path | None = None) -> AppConfig:
         game_durations=game_durations,
     )
 
-    _out_defaults = OutputConfig()
+    data_dir = out_raw.get("data_dir", "data")
     output = OutputConfig(
-        data_dir=out_raw.get("data_dir", _out_defaults.data_dir),
-        snapshots_dir=out_raw.get("snapshots_dir", _out_defaults.snapshots_dir),
-        html_file=out_raw.get("html_file", _out_defaults.html_file),
+        data_dir=data_dir,
+        snapshots_dir=out_raw.get("snapshots_dir", str(Path(data_dir) / "snapshots")),
+        html_file=out_raw.get("html_file", str(Path(data_dir) / "latest.html")),
     )
 
     venues = [
@@ -206,26 +214,19 @@ def load_config(path: Path | None = None) -> AppConfig:
 
 
 # ---------------------------------------------------------------------------
-# Modulweite Singleton-Konfiguration
-# ---------------------------------------------------------------------------
-
-_app_config: AppConfig = load_config()
-
-
-# ---------------------------------------------------------------------------
 # Zeitraum-Berechnung
 # ---------------------------------------------------------------------------
 
-def get_date_range() -> tuple[date, date]:
+def get_date_range(date_range: DateRangeConfig | None = None) -> tuple[date, date]:
     """Gibt den Zeitraum zurück, der abgefragt werden soll.
 
     Der Zeitraum umfasst den aktuellen Monat sowie den Monat, der in
     3 Wochen beginnt (kann der gleiche oder der nächste Monat sein).
     Zurückgegeben wird (erster_tag, letzter_tag) des gesamten Bereichs.
     """
-    cfg = _app_config
-    if cfg.date_range.mode == "manual" and cfg.date_range.start and cfg.date_range.end:
-        return cfg.date_range.start, cfg.date_range.end
+    date_range = date_range or load_config().date_range
+    if date_range.mode == "manual" and date_range.start and date_range.end:
+        return date_range.start, date_range.end
 
     today = date.today()
     in_three_weeks = today + timedelta(weeks=3)

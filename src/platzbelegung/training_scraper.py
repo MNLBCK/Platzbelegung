@@ -22,7 +22,11 @@ from platzbelegung.models import TrainingSession
 
 logger = logging.getLogger(__name__)
 
-_TIME_RE = re.compile(r"(\d{1,2})[:\.](\d{2})")
+_TIME_RE = re.compile(r"(?<![\d.])(\d{1,2})[:.](\d{2})(?![\d.])")
+_HOUR_RANGE_RE = re.compile(
+    r"(?<![\d.:])(\d{1,2})(?:[:.](\d{2}))?\s*(?:Uhr\s*)?[-–]\s*"
+    r"(\d{1,2})(?:[:.](\d{2}))?\s*Uhr\b", re.IGNORECASE
+)
 
 # Deutsch → int (Montag=0, Sonntag=6)
 _WEEKDAY_MAP: dict[str, int] = {
@@ -36,8 +40,8 @@ _WEEKDAY_MAP: dict[str, int] = {
 }
 
 _WEEKDAY_RE = re.compile(
-    r"\b(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|"
-    r"mo|di|mi|do|fr|sa|so)\.?\b",
+    r"\b(?:(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)s?|"
+    r"(mo|di|mi|do|fr|sa|so))\b",
     re.IGNORECASE,
 )
 
@@ -49,7 +53,7 @@ _TRAINING_SECTION_RE = re.compile(
 
 # Begriffe, die auf Mannschaftsnamen hinweisen (für Erkennungszwecke)
 _TEAM_KEYWORDS_RE = re.compile(
-    r"herren|damen|junioren|jugend|senior|aktive|reserve|"
+    r"herren|damen|junioren|jugend|senior|aktive|reserve|\d+\.\s*mannschaft|"
     r"mädchen|männer|frauen|u\s*\d{1,2}|[a-g]-|bambini",
     re.IGNORECASE,
 )
@@ -76,6 +80,13 @@ def _parse_time(text: str) -> Optional[time]:
 
 def _parse_time_range(text: str) -> tuple[Optional[time], Optional[time]]:
     """Parst einen Zeitraum wie '18:00 – 20:00' oder '18:00-20:00'."""
+    match = _HOUR_RANGE_RE.search(text)
+    if match:
+        h1, m1, h2, m2 = map(int, match.groups("0"))
+        try:
+            return time(h1, m1), time(h2, m2)
+        except ValueError:
+            return None, None
     times = _TIME_RE.findall(text)
     start: Optional[time] = None
     end: Optional[time] = None
@@ -97,7 +108,7 @@ def _parse_weekday(text: str) -> Optional[int]:
     m = _WEEKDAY_RE.search(text)
     if not m:
         return None
-    return _WEEKDAY_MAP.get(m.group(1).lower().rstrip("."))
+    return _WEEKDAY_MAP.get((m.group(1) or m.group(2)).lower())
 
 
 def _compute_duration(start: time, end: Optional[time]) -> int:
@@ -134,7 +145,6 @@ class ClubWebsiteScraper:
                 "User-Agent": self._cfg.user_agent,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "de-DE,de;q=0.9,en;q=0.5",
-                "Accept-Encoding": "gzip, deflate, br",
                 "Connection": "keep-alive",
             }
         )
@@ -228,7 +238,7 @@ class ClubWebsiteScraper:
         seen: set[tuple] = set()
         unique: list[TrainingSession] = []
         for s in sessions:
-            key = (s.weekday, s.start_time, s.team_name.lower())
+            key = (s.weekday, s.start_time, s.team_name.lower(), s.venue_name)
             if key not in seen:
                 seen.add(key)
                 unique.append(s)
@@ -338,30 +348,40 @@ class ClubWebsiteScraper:
         """Parst Trainingszeiten aus Listen- und Absatzelementen."""
         sessions: list[TrainingSession] = []
         current_team = club_name
+        section_day = None
 
         # Relevante Sektionen finden: Überschriften + nachfolgende Inhalte
         for el in soup.find_all(["h1", "h2", "h3", "h4", "li", "p", "div"]):
+            if el.find(["div", "p", "li", "table", "h1", "h2", "h3", "h4"]):
+                continue
             text = _safe_text(el)
             if not text:
+                continue
+            if _WEEKDAY_RE.fullmatch(text.rstrip(":")):
+                section_day = _parse_weekday(text)
                 continue
 
             # Überschrift mit Mannschaftsname?
             if el.name in ("h1", "h2", "h3", "h4"):
+                section_day = None
                 if _TEAM_KEYWORDS_RE.search(text):
-                    current_team = text.strip()
+                    current_team = text.split(" - Trainingszeiten")[0]
                 continue
 
             # Nur wenn Wochentag + Uhrzeit in einer Zeile vorkommt
             weekday = _parse_weekday(text)
+            team, sep, hours = text.partition("/")
+            if section_day is not None and sep and _TIME_RE.search(hours):
+                weekday = section_day
+                team_name = team.strip()
+            else:
+                team_match = _TEAM_FULL_RE.search(text)
+                team_name = team_match.group(0).strip() if team_match else current_team
             if weekday is None:
                 continue
             start, end = _parse_time_range(text)
             if start is None:
                 continue
-
-            # Mannschaft ggf. aus Text extrahieren
-            team_match = _TEAM_FULL_RE.search(text)
-            team_name = team_match.group(0).strip() if team_match else current_team
 
             sessions.append(
                 TrainingSession(

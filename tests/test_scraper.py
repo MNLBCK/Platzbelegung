@@ -218,23 +218,13 @@ class TestScrapeClubMatchplan:
 
         assert len(games) == 10
 
-    def test_max_parameter_passed_to_php(self):
-        """--max wird als min(limit, 200) an PHP übergeben."""
-        scraper = FussballDeScraper()
+    @pytest.mark.parametrize("limit", [None, 50, 999])
+    def test_only_explicit_limit_passed_to_php(self, limit):
         with patch("subprocess.run", return_value=_make_subprocess_result(b"[]")) as mock_run:
-            scraper.scrape_club_matchplan("CLUB001", limit=50)
+            FussballDeScraper().scrape_club_matchplan("CLUB001", limit=limit)
 
-        cmd = mock_run.call_args[0][0]
-        assert "--max=50" in cmd
-
-    def test_max_capped_at_200(self):
-        """--max wird auf maximal 200 begrenzt."""
-        scraper = FussballDeScraper()
-        with patch("subprocess.run", return_value=_make_subprocess_result(b"[]")) as mock_run:
-            scraper.scrape_club_matchplan("CLUB001", limit=999)
-
-        cmd = mock_run.call_args[0][0]
-        assert "--max=200" in cmd
+        flags = [arg for arg in mock_run.call_args.args[0] if arg.startswith("--max=")]
+        assert flags == ([] if limit is None else [f"--max={limit}"])
 
     def test_timeout_raised_as_runtime_error(self):
         """TimeoutExpired wird in RuntimeError umgewandelt."""
@@ -517,3 +507,36 @@ class TestFilterGamesByVenueConfigs:
         result = filter_games_by_venue_configs(games, [vc])
         assert len(result) == 2
         assert all(g.venue_id == "V_HOME" for g in result)
+
+
+@pytest.mark.parametrize("data", [b'{}', b'[null]', b'[{}]'])
+def test_invalid_parser_results_fail_instead_of_replacing_snapshot(data):
+    with patch("subprocess.run", return_value=_make_subprocess_result(data)):
+        with pytest.raises(RuntimeError, match="Spielplandaten"):
+            FussballDeScraper().scrape_club_matchplan("TEST")
+
+
+def test_configured_name_matches_venue():
+    from platzbelegung.config import VenueConfig
+
+    games = [_make_game("v", "Sportplatz Hochberg")]
+    assert filter_games_by_venue_configs(games, [VenueConfig(name="Sportplatz  Hochberg")]) == games
+
+
+def test_cli_uses_current_config_for_dates_and_paths(tmp_path, monkeypatch):
+    from platzbelegung.main import main
+
+    path = tmp_path / "test.yaml"
+    monkeypatch.setenv("PLATZBELEGUNG_CONFIG", str(path))
+    path.write_text(f"""club: {{id: TEST}}
+date_range: {{mode: manual, start: 2026-03-01, end: 2026-04-30}}
+output: {{data_dir: {tmp_path}/out, snapshots_dir: {tmp_path}/archive}}
+""")
+    with patch("subprocess.run", return_value=_make_subprocess_result(_SAMPLE_PHP_OUTPUT)) as run:
+        assert main(["scrape"]) == 0
+    assert "--date-from=2026-03-01" in run.call_args.args[0]
+    assert "--date-to=2026-04-30" in run.call_args.args[0]
+    assert main(["html"]) == 0
+    assert "SKV Hochberg" in (tmp_path / "out/latest.html").read_text()
+    path.write_text("date_range: {mode: manual, start: 2026-04-01, end: 2026-03-01}")
+    assert main(["scrape"]) == 1

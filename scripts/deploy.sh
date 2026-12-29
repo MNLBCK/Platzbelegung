@@ -52,6 +52,10 @@ require_var DEPLOY_HOST
 require_var DEPLOY_REMOTE_DIR
 
 DEPLOY_REMOTE_DIR="$(normalize_remote_path "$DEPLOY_REMOTE_DIR")"
+if is_true "${UPLOAD_STATS_PASSWORD:-0}" && [[ "$DEPLOY_METHOD" == ftp ]]; then
+  echo "Admin-Passwort nur über eine verschlüsselte Verbindung übertragen." >&2
+  exit 1
+fi
 
 case "$DEPLOY_METHOD" in
   ftp|ftps)
@@ -82,62 +86,22 @@ esac
 
 cd "$ROOT_DIR"
 
-resolve_platzbelegung_cmd() {
-  if [[ -x "$ROOT_DIR/.venv/bin/platzbelegung" ]]; then
-    printf '%s\n' "$ROOT_DIR/.venv/bin/platzbelegung"
-    return 0
-  fi
-
-  if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
-    printf '%s\n' "PYTHONPATH='$ROOT_DIR/src' '$ROOT_DIR/.venv/bin/python' -m platzbelegung.main"
-    return 0
-  fi
-
-  if command -v python3 >/dev/null 2>&1; then
-    printf '%s\n' "PYTHONPATH='$ROOT_DIR/src' python3 -m platzbelegung.main"
-    return 0
-  fi
-
-  if command -v python >/dev/null 2>&1; then
-    printf '%s\n' "PYTHONPATH='$ROOT_DIR/src' python -m platzbelegung.main"
-    return 0
-  fi
-
-  if command -v platzbelegung >/dev/null 2>&1; then
-    printf '%s\n' "platzbelegung"
-    return 0
-  fi
-
-  return 1
-}
-
-PLATZBELEGUNG_CMD="$(resolve_platzbelegung_cmd || true)"
-if [[ -z "$PLATZBELEGUNG_CMD" ]]; then
-  echo "Konnte keinen ausführbaren Platzbelegung-CLI finden." >&2
-  echo "Erwartet wurde eines von:" >&2
-  echo "  - ./.venv/bin/platzbelegung" >&2
-  echo "  - ./.venv/bin/python -m platzbelegung.main" >&2
-  echo "  - python3 -m platzbelegung.main" >&2
-  echo "  - globales 'platzbelegung'" >&2
-  echo "Tipp: im Repo z.B. 'python3 -m pip install -e "'.[dev]'"' ausführen." >&2
-  exit 1
-fi
-
-run_platzbelegung() {
-  local subcommand="$1"
-  shift || true
-  # shellcheck disable=SC2086
-  eval "$PLATZBELEGUNG_CMD" "$subcommand" "$@"
-}
-
 echo "==> Projektverzeichnis: $ROOT_DIR"
 echo "==> Deploy-Methode: $DEPLOY_METHOD"
 echo "==> Ziel: ${DEPLOY_HOST}:${DEPLOY_REMOTE_DIR}"
-echo "==> Verwende CLI: $PLATZBELEGUNG_CMD"
+
 
 if is_true "$GENERATE_HTML"; then
   echo "==> Erzeuge HTML-Ausgabe"
-  run_platzbelegung html
+  if [[ -x "$ROOT_DIR/.venv/bin/platzbelegung" ]]; then
+    "$ROOT_DIR/.venv/bin/platzbelegung" html
+  elif [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHONPATH="$ROOT_DIR/src" "$ROOT_DIR/.venv/bin/python" -m platzbelegung.main html
+  elif command -v platzbelegung >/dev/null 2>&1; then
+    platzbelegung html
+  else
+    PYTHONPATH="$ROOT_DIR/src" python3 -m platzbelegung.main html
+  fi
 fi
 
 BASE_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || printf 'dev')"
@@ -148,9 +112,11 @@ CHANGED_FILES_SINCE_RELEASE="0"
 CURRENT_BRANCH=""
 REPOSITORY_URL="https://github.com/MNLBCK/Platzbelegung"
 DEPLOYED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-BUILD_META_PATH="$ROOT_DIR/BUILD_META.json"
+BUILD_META_DIR="$(mktemp -d)"
+BUILD_META_PATH="$BUILD_META_DIR/BUILD_META.json"
 cleanup() {
-  rm -f "$BUILD_META_PATH"
+  if [[ -f "$BUILD_META_PATH" ]]; then unlink "$BUILD_META_PATH"; fi
+  rmdir "$BUILD_META_DIR"
 }
 trap cleanup EXIT
 
@@ -245,8 +211,10 @@ EOF
 
   lftp_script+=$'\n'"mkdir -p $remote_public_dir"
   lftp_script+=$'\n'"mkdir -p $remote_data_dir"
+  lftp_script+=$'\n'"mkdir -p ${DEPLOY_REMOTE_DIR%/}/src/platzbelegung"
   lftp_script+=$'\n''set cmd:fail-exit true'
   lftp_script+=$'\n'"mirror -R --verbose public $remote_public_dir"
+  lftp_script+=$'\n'"put -O ${DEPLOY_REMOTE_DIR%/}/src/platzbelegung src/platzbelegung/parse_matchplan.php"
   lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR backend.php"
 
   if is_true "$UPLOAD_CONFIG" && [[ -f "$ROOT_DIR/config.yaml" ]]; then
@@ -261,16 +229,16 @@ EOF
     lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR VERSION"
   fi
 
-  lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR BUILD_META.json"
+  lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR \"$BUILD_META_PATH\""
 
   if is_true "$GENERATE_HTML" && [[ -f "$ROOT_DIR/data/latest.html" ]]; then
     lftp_script+=$'\n'"put -O $remote_data_dir data/latest.html"
   fi
 
-  if [[ -f "$ROOT_DIR/.stats_password" ]]; then 
-    lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR .stats_password" 
+  if is_true "${UPLOAD_STATS_PASSWORD:-0}" && [[ -f "$ROOT_DIR/.stats_password" ]]; then
+    lftp_script+=$'\n'"put -O $DEPLOY_REMOTE_DIR .stats_password"
   fi
- 
+
   lftp_script+=$'\nbye'
 
   lftp -u "$DEPLOY_USER","$DEPLOY_PASS" "$lftp_url" -e "$lftp_script"
@@ -285,12 +253,13 @@ upload_with_rsync() {
   local remote="${DEPLOY_USER}@${DEPLOY_HOST}"
 
   echo "==> Lege Zielverzeichnisse an"
-  $ssh_cmd "$remote" "mkdir -p '$DEPLOY_REMOTE_DIR/public' '$DEPLOY_REMOTE_DIR/data'"
+  $ssh_cmd "$remote" "mkdir -p '$DEPLOY_REMOTE_DIR/public' '$DEPLOY_REMOTE_DIR/data' '$DEPLOY_REMOTE_DIR/src/platzbelegung'"
 
   echo "==> Lade public/ hoch"
   rsync -av -e "$ssh_cmd" "$ROOT_DIR/public/" "$remote:$DEPLOY_REMOTE_DIR/public/"
 
-  echo "==> Lade backend.php hoch"
+  echo "==> Lade Spielplanparser und backend.php hoch"
+  rsync -av -e "$ssh_cmd" "$ROOT_DIR/src/platzbelegung/parse_matchplan.php" "$remote:$DEPLOY_REMOTE_DIR/src/platzbelegung/"
   rsync -av -e "$ssh_cmd" "$ROOT_DIR/backend.php" "$remote:$DEPLOY_REMOTE_DIR/backend.php"
 
   if is_true "$UPLOAD_CONFIG" && [[ -f "$ROOT_DIR/config.yaml" ]]; then
@@ -316,9 +285,9 @@ upload_with_rsync() {
     rsync -av -e "$ssh_cmd" "$ROOT_DIR/data/latest.html" "$remote:$DEPLOY_REMOTE_DIR/data/latest.html"
   fi
 
-  if [[ -f "$ROOT_DIR/.stats_password" ]]; then 
+  if is_true "${UPLOAD_STATS_PASSWORD:-0}" && [[ -f "$ROOT_DIR/.stats_password" ]]; then
     echo "==> Lade .stats_password hoch"
-    rsync -av -e "$sshcmd" "$ROOT_DIR/.stats_password" "$remote:$DEPLOY_REMOTE_DIR/.stats_password" 
+    rsync -av -e "$ssh_cmd" "$ROOT_DIR/.stats_password" "$remote:$DEPLOY_REMOTE_DIR/.stats_password"
   fi
 }
 

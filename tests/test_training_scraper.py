@@ -410,3 +410,39 @@ class TestTrainingSessionsToOccupancy:
         )
         assert len(slots) == 2
         assert slots[0].date < slots[1].date  # Dienstag vor Freitag
+
+
+def test_weekday_sections_and_whole_hours_without_parent_duplicates():
+    scraper = ClubWebsiteScraper()
+    html = """<div>
+      <p><strong>Montag:</strong></p>
+      <p>U12 / 17:45 – 19:00 Uhr / Platz</p>
+      <p>2. Mannschaft / 19:00 – 20:30 Uhr / Platz</p>
+      <h2>Aktive - Trainingszeiten</h2>
+      <p>Dienstag, 19 - 20:30 Uhr</p>
+      <p>Mittwoch, 19:30 - 21 Uhr</p>
+    </div>"""
+    with patch.object(scraper._session, "get", return_value=_mock_response(html)):
+        sessions = scraper.scrape_club(ClubConfig("Test", "https://example.org/plan"))
+    assert [(s.team_name, s.weekday, s.start_time, s.end_time) for s in sessions] == [
+        ("U12", 0, time(17, 45), time(19)),
+        ("2. Mannschaft", 0, time(19), time(20, 30)),
+        ("Aktive", 1, time(19), time(20, 30)),
+        ("Aktive", 2, time(19, 30), time(21)),
+    ]
+
+
+def test_dates_are_not_training_times():
+    assert _parse_time_range("Samstag, 01.04. bis 06.04.2023") == (None, None)
+
+
+def test_skv_team_page_with_recurring_weekdays():
+    scraper = ClubWebsiteScraper()
+    html = """<h1>1. Mannschaft</h1><h2>Trainingszeiten</h2>
+      <p>👉 Dienstags, von 19:00 Uhr bis 21:00 Uhr</p>
+      <p><span>Donnerstags, 19:00 Uhr - 21:00 Uhr</span></p>"""
+    with patch.object(scraper._session, "get", return_value=_mock_response(html)):
+        sessions = scraper.scrape_club(ClubConfig("SKV Hochberg", "https://example.org/1-mannschaft/"))
+    assert [(s.team_name, s.weekday, s.start_time, s.end_time) for s in sessions] == [
+        ("1. Mannschaft", day, time(19), time(21)) for day in (1, 3)
+    ]

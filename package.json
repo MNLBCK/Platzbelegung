@@ -5,7 +5,7 @@
   "main": "backend.php",
   "scripts": {
     "start": "php -S 0.0.0.0:3210 backend.php",
-    "test": "echo 'No Node backend tests after PHP migration'"
+    "test": "node --test tests/calendar.test.js && php tests/php/test_api_demo.php && php tests/php/test_parse_matchplan_cli.php"
   },
   "repository": {
     "type": "git",

@@ -205,3 +205,36 @@ class TestTrainingSessionsInSnapshot:
             data = json.load(f)
         assert "training_sessions" in data
         assert data["training_sessions"] == []
+
+
+def test_snapshot_separate_output_and_archive(tmp_path):
+    archive = save_snapshot(_make_games(), {}, tmp_path / "archive", data_dir=tmp_path / "web")
+    assert archive.read_bytes() == (tmp_path / "web/latest.json").read_bytes()
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_failed_write_preserves_previous_data(tmp_path):
+    from platzbelegung.storage import write_json
+
+    target = tmp_path / "store.json"
+    target.write_text("[]")
+    with pytest.raises(TypeError):
+        write_json(target, [object()])
+    assert target.read_text() == "[]"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_broken_training_sources_are_preserved(tmp_path, monkeypatch):
+    from platzbelegung import agent_interface as agent
+
+    monkeypatch.setattr(agent, "PENDING_DIR", str(tmp_path / "pending"))
+    monkeypatch.setattr(agent, "PROCESSED_DIR", str(tmp_path / "processed"))
+    monkeypatch.setattr(agent, "TRAINING_SOURCES", str(tmp_path / "sources.json"))
+    for _ in range(2):
+        assert agent.main(["submit", "--text", "Montag"]) == 0
+    files = list((tmp_path / "pending").glob("*.json"))
+    assert len(files) == 2
+    (tmp_path / "sources.json").write_text("[")
+    assert agent.main(["approve", files[0].name, "--yes"]) == 2
+    assert (tmp_path / "sources.json").read_text() == "["
+    assert files[0].exists()
